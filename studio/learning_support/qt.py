@@ -18,13 +18,14 @@ from .model import Catalog, LessonSession
 
 Qt = QtCore.Qt
 
+# Kept in step with material_theme.PALETTES (墨青 · 水墨 theme: 晓 · 宣纸 / 夜 · 墨青).
 COLORS = {
-    "light": dict(surface="#F8FAF9", container="#EDF4F1", ink="#182D29",
-                  muted="#4E635D", primary="#006B59", on_primary="#FFFFFF",
-                  outline="#BECFC7", warning="#8A3D23"),
-    "dark": dict(surface="#14221F", container="#21332D", ink="#E0EDE6",
-                 muted="#B3C8BE", primary="#86D8BA", on_primary="#00382B",
-                 outline="#496259", warning="#FFB59A"),
+    "light": dict(surface="#FBF8F0", container="#EFEADC", ink="#1C2F33",
+                  muted="#5C6C69", primary="#1F5F5E", on_primary="#FBF8F0",
+                  outline="#CDC4AE", warning="#A63A2B"),
+    "dark": dict(surface="#16282D", container="#20383E", ink="#ECE8DD",
+                 muted="#9BB0AB", primary="#D9B26F", on_primary="#1D1707",
+                 outline="#3A5A5E", warning="#EDA765"),
 }
 
 

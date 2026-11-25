@@ -5,7 +5,9 @@ try:
     from .learning_support import anchor as _help_anchor
 except ImportError:
     from learning_support import anchor as _help_anchor
-from PySide6 import QtCore, QtWidgets
+from PySide6 import QtCore, QtGui, QtWidgets
+
+from journey_motion import InkMarker, serif_font
 
 SECTIONS = (
     ("overview", "总览"), ("sensors", "传感器"), ("camera", "相机"),
@@ -30,7 +32,7 @@ class SectionNavigation(QtWidgets.QWidget):
         super().__init__(parent)
         self.setObjectName("studio_navigation")
         wrapper = QtWidgets.QHBoxLayout(self)
-        wrapper.setContentsMargins(8, 5, 8, 5)
+        wrapper.setContentsMargins(8, 2, 8, 0)
         wrapper.setSpacing(8)
         scroll = QtWidgets.QScrollArea()
         scroll.setFrameShape(QtWidgets.QFrame.NoFrame)
@@ -41,13 +43,16 @@ class SectionNavigation(QtWidgets.QWidget):
         rail = QtWidgets.QWidget()
         lay = QtWidgets.QHBoxLayout(rail)
         lay.setContentsMargins(1, 0, 1, 0)
-        lay.setSpacing(6)
+        lay.setSpacing(4)
         self.buttons = {}
+        metrics = QtGui.QFontMetrics(serif_font(15, True))
         for key, label in SECTIONS:
             btn = _help_anchor(QtWidgets.QToolButton(), 'eb.nav.' + key)
             btn.setText(label)
             btn.setCheckable(True)
-            btn.setMinimumHeight(33)
+            btn.setMinimumHeight(40)
+            btn.setMinimumWidth(metrics.horizontalAdvance(label) + 40)
+            btn.setCursor(QtCore.Qt.PointingHandCursor)
             btn.setToolTip("RC Studio 独立运行；本页只交换数据清单" if key == "handoff" else label)
             btn.clicked.connect(lambda checked=False, k=key: self.select(k))
             lay.addWidget(btn)
@@ -56,6 +61,21 @@ class SectionNavigation(QtWidgets.QWidget):
         scroll.setWidget(rail)
         wrapper.addWidget(scroll, 1)
         self.current = None
+        # An ink stroke slides under the current section instead of a filled chip.
+        self._rail = rail
+        self._marker = InkMarker(rail)
+        self._marker.hide()
+        rail.installEventFilter(self)
+
+    def eventFilter(self, obj, event):
+        if obj is self._rail and event.type() in (QtCore.QEvent.Resize, QtCore.QEvent.Show,
+                                                  QtCore.QEvent.LayoutRequest):
+            QtCore.QTimer.singleShot(0, lambda: self._place_marker(False))
+        return super().eventFilter(obj, event)
+
+    def _place_marker(self, animate):
+        if self.current in self.buttons:
+            self._marker.move_under(self.buttons[self.current], animate)
 
     def select(self, key, *, emit=True):
         if key not in self.buttons:
@@ -65,5 +85,6 @@ class SectionNavigation(QtWidgets.QWidget):
             button.blockSignals(True)
             button.setChecked(name == key)
             button.blockSignals(False)
+        self._place_marker(True)
         if emit:
             self.sectionChanged.emit(key)

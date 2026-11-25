@@ -81,7 +81,9 @@ class PoseMapper:
                  imu_mount_correction=None, reference_enabled=True,
                  reference_min_samples=20, ref_spread_max_deg=3.0,
                  restore_reference=None, auto_restore_tolerance_deg=30.0,
-                 persist_reference_path=None):
+                 persist_reference_path=None,
+                 ref_tilt_target_deg=90.0, ref_tilt_tolerance_deg=10.0,
+                 ref_mark_horizontal_min=0.25):
         if isinstance(calibration,(str,Path)):
             calibration=json.loads(Path(calibration).read_text(encoding="utf-8"))
         self.cal=calibration
@@ -106,6 +108,12 @@ class PoseMapper:
         self.reference_heading=math.radians(float(reference_heading_deg))
         self.ref_gyro_max=float(ref_gyro_max_rad_s); self.ref_accel_max=float(ref_accel_error_max)
         self.ref_vertical_max=float(ref_vertical_max_deg); self.stale_ms=float(stale_ms)
+        # Horizontal (laid-flat) reference: shaft must be ~perpendicular to gravity.
+        self.ref_tilt_target=float(ref_tilt_target_deg)
+        self.ref_tilt_tolerance=float(ref_tilt_tolerance_deg)
+        self.ref_mark_horizontal_min=float(ref_mark_horizontal_min)
+        self._horizontal_ref=(heading_mode=="startup_reference_horizontal")
+        self.mark_horizontal=None
         self.reference_enabled=bool(reference_enabled)
         self.reference_min_samples=int(reference_min_samples)
         self.ref_spread_max=float(ref_spread_max_deg)
@@ -126,16 +134,16 @@ class PoseMapper:
         if heading_mode=="calibration_session":
             self.R_board_from_fusion=np.asarray(calibration["calibration_session_board_alignment"]["R_board_from_fusion_calibration_session"],float)
             self.reference_locked=True; self.reference_state="LOCKED_CALIBRATION_SESSION"
-        elif heading_mode not in ("startup_reference","relative"):
-            raise ValueError("heading_mode must be startup_reference, relative, or calibration_session")
+        elif heading_mode not in ("startup_reference","startup_reference_horizontal","relative"):
+            raise ValueError("heading_mode must be startup_reference, "
+                             "startup_reference_horizontal, relative, or calibration_session")
 
     def reset_reference(self, disarm=False):
         """Invalidate heading; preserve input freshness tracking across re-arms."""
         if disarm:
             self.reference_enabled=False
         self.reference_locked=False
-        self.reference_state=("WAITING_FOR_STILL_UP_R0" if self.reference_enabled
-                              else "WAITING_FOR_UP0_CONFIRMATION")
+        self.reference_state=self._waiting_state()
         self._restore_pending=bool(self._restore_R is not None and self.reference_enabled)
         self._restore_failed=""
         self.R_board_from_fusion=None
@@ -143,13 +151,21 @@ class PoseMapper:
         self._ref_valid_t0=None
         self._ref_last_valid_t=None
 
+    def _waiting_state(self):
+        """Reference-order prompt for the currently selected reference mode."""
+        if not self.reference_enabled:
+            return "WAITING_FOR_UP0_CONFIRMATION"
+        if self._horizontal_ref:
+            return "WAITING_FOR_STILL_FLAT_MARK_HORIZONTAL"
+        return "WAITING_FOR_STILL_UP_R0"
+
     def disarm_reference(self):
         self.reset_reference(disarm=True)
 
     def arm_reference(self):
-        """Call ONLY after user places R0 mark toward board +X and confirms it."""
-        if self.heading_mode != "startup_reference":
-            raise RuntimeError("UP0 arming requires startup_reference mode")
+        """Call ONLY after user places the R0 mark toward board +X and confirms it."""
+        if self.heading_mode not in ("startup_reference","startup_reference_horizontal"):
+            raise RuntimeError("Reference arming requires a startup_reference mode")
         self.reference_enabled=True
         self.reset_reference()
         self._restore_pending=False  # a manual confirmation outranks the saved R0
@@ -164,6 +180,7 @@ class PoseMapper:
                 "schema":"ebrush.up0_reference.v1",
                 "saved_unix":time.time(),
                 "reference_state":self.reference_state,
+                "reference_mode":("horizontal" if self._horizontal_ref else "vertical"),
                 "R_board_from_fusion":self.R_board_from_fusion.tolist(),
             }, ensure_ascii=False, indent=2), encoding="utf-8")
         except Exception:
@@ -187,13 +204,28 @@ class PoseMapper:
         shaft=Rf_b[:,2]
         vertical=math.degrees(math.acos(np.clip(float(shaft[2]),-1,1)))
         moving=(aerr>self.ref_accel_max or gyro_norm>self.ref_gyro_max)
-        not_vertical=(self.heading_mode=="startup_reference" and
-                      vertical>self.ref_vertical_max)
-        if moving or not_vertical:
+        bad_pose=None
+        if self.heading_mode=="startup_reference":
+            # Upright UP_R0: shaft must be close to vertical.
+            if vertical>self.ref_vertical_max:
+                bad_pose="REJECTED_NOT_UPRIGHT"
+        elif self._horizontal_ref:
+            # Laid-flat reference: shaft must be close to perpendicular to gravity.
+            if abs(vertical-self.ref_tilt_target)>self.ref_tilt_tolerance:
+                bad_pose="REJECTED_NOT_HORIZONTAL"
+        if bad_pose is None:
+            # Evaluate the R0-mark axis per frame so a wrong roll reports steadily
+            # instead of flashing only once per completed collection window.
+            _mx=Rf_b[:,0]
+            _mh=math.hypot(float(_mx[0]),float(_mx[1]))
+            self.mark_horizontal=_mh
+            if _mh<self.ref_mark_horizontal_min:
+                bad_pose=("REJECTED_MARK_AXIS_NEAR_VERTICAL" if self._horizontal_ref
+                          else "REJECTED_X_AXIS_NEAR_VERTICAL")
+        if moving or bad_pose:
             self._ref_q.clear()
             self._ref_valid_t0=None
-            self.reference_state=("REJECTED_NOT_UPRIGHT" if not_vertical
-                                  else "REJECTED_MOVING")
+            self.reference_state=(bad_pose or "REJECTED_MOVING")
             return
         if self._ref_last_valid_t is not None and now-self._ref_last_valid_t>0.25:
             # A stream outage breaks the continuous stillness window.
@@ -220,11 +252,18 @@ class PoseMapper:
         R0=q_wxyz_to_R(q0)@self.A_eff
         x=R0[:,0]
         h=math.hypot(float(x[0]),float(x[1]))
-        if h<0.25:
-            self.reference_state="REJECTED_X_AXIS_NEAR_VERTICAL"
+        if h<self.ref_mark_horizontal_min:
+            # The R0 index-mark axis has no meaningful horizontal projection, so
+            # heading cannot be derived from it. Horizontal mode hits this when the
+            # mark faces up/down instead of sideways.
+            self.reference_state=("REJECTED_MARK_AXIS_NEAR_VERTICAL"
+                                  if self._horizontal_ref
+                                  else "REJECTED_X_AXIS_NEAR_VERTICAL")
+            self.mark_horizontal=h
             self._ref_q.clear()
             self._ref_valid_t0=None
             return
+        self.mark_horizontal=h
         current=math.atan2(float(x[1]),float(x[0]))
         R_live=Rz(self.reference_heading-current)
         if self._restore_pending and self._restore_R is not None:
@@ -373,6 +412,12 @@ class PoseMapper:
             "accel_norm_m_s2":an,"accel_gravity_error_m_s2":aerr,
             "gyro_norm_rad_s":gn,"up0_tilt_deg":tilt,
             "up0_vertical_valid":bool(tilt<=self.ref_vertical_max),
+            "horizon_valid":bool(abs(tilt-self.ref_tilt_target)<=self.ref_tilt_tolerance),
+            "reference_mode":("horizontal" if self._horizontal_ref else
+                              ("calibration_session"
+                               if self.heading_mode=="calibration_session" else "vertical")),
+            "mark_horizontal":(None if self.mark_horizontal is None
+                               else float(self.mark_horizontal)),
             "tilt_from_vertical_deg":tilt,
             "pose_quality":quality,"frame_gap":frame_gap,"host_dt_ms":dt_ms,
             "stale":stale,"device_reboot_detected":reboot,

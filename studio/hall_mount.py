@@ -61,6 +61,18 @@ class HallMountModel:
             out={
                 "schema":"ebrush.hall_state.v2",
                 "present":True,
+                # Forward sample provenance to the visualization. The original
+                # Hall/IMU computation and calibration data remain unchanged.
+                "frame_id":brush.get("frame_id"),
+                "sample_time_us":brush.get("sample_time_us"),
+                "hall_time_us":brush.get("hall_time_us"),
+                "imu_time_us":brush.get("imu_time_us"),
+                "calibration_id":brush.get("calibration_id"),
+                "reference_id":pose.get("reference_id") if pose else None,
+                "hall_valid":(None if brush.get("device_status_names") is None
+                              else "hall_valid" in brush.get("device_status_names",[])),
+                "hall_stale":(None if brush.get("drop_flag_names") is None
+                              else "hall_stale" in brush.get("drop_flag_names",[])),
                 "method":self.data.get("method"),
                 "mount_seed":self.data.get("method"),
                 "mount_observability":("multi_pose_static_validated"

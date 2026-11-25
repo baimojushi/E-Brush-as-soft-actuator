@@ -8,6 +8,12 @@ import math, json
 import numpy as np
 from PySide6 import QtWidgets, QtCore, QtGui
 
+try:
+    from .hall_direction_widget import HallDirectionFieldWidget
+except ImportError:
+    from hall_direction_widget import HallDirectionFieldWidget
+
+
 class FluxPreview(QtWidgets.QWidget):
     def __init__(self):
         super().__init__()
@@ -73,7 +79,7 @@ class FluxPreview(QtWidgets.QWidget):
         p.setPen(QtGui.QPen(QtGui.QColor(70,80,95),1))
         p.drawRect(QtCore.QRectF(rx0,ry0,rx1-rx0,ry1-ry0))
         p.setPen(QtGui.QPen(QtGui.QColor(190,200,215),1))
-        p.drawText(QtCore.QRectF(rx0,ry0-4,rx1-rx0,18), QtCore.Qt.AlignCenter, "世界坐标磁通云图（整体趋势）")
+        p.drawText(QtCore.QRectF(rx0,ry0-4,rx1-rx0,18), QtCore.Qt.AlignCenter, "世界坐标分量散点（调试二维投影）")
         mx=(rx0+rx1)/2; my=(ry0+ry1)/2
         p.setPen(QtGui.QPen(QtGui.QColor(85,95,110),1))
         p.drawLine(mx,ry0+8,mx,ry1-8); p.drawLine(rx0+8,my,rx1-8,my)
@@ -111,7 +117,13 @@ class HallPanel(QtWidgets.QWidget):
         title=QtWidgets.QLabel("霍尔三轴 / 磁通可视化")
         title.setStyleSheet("font-size:19px;font-weight:600")
         title.setWordWrap(True)
-        self.preview=FluxPreview()
+        # Default view preserves measured Bx / By / Bz as additive strokes.
+        # Legacy diagnostics remain available; acquisition is unchanged.
+        self.preview=HallDirectionFieldWidget()
+        self.raw_preview=FluxPreview()
+        self.tabs=QtWidgets.QTabWidget()
+        self.tabs.addTab(self.preview, "三轴线束干涉")
+        self.tabs.addTab(self.raw_preview, "原始三轴诊断")
         self.form=QtWidgets.QFormLayout()
         self.form.setRowWrapPolicy(QtWidgets.QFormLayout.WrapLongRows)
         self.form.setFieldGrowthPolicy(QtWidgets.QFormLayout.AllNonFixedFieldsGrow)
@@ -126,18 +138,31 @@ class HallPanel(QtWidgets.QWidget):
             q.setMinimumWidth(0)
             self.labels[key]=q; self.form.addRow(label,q)
         self.detail=_help_anchor(QtWidgets.QPlainTextEdit(), 'eb.view.hall'); self.detail.setReadOnly(True)
-        L.addWidget(title); L.addWidget(self.preview); L.addLayout(self.form); L.addWidget(self.detail)
+        caption=QtWidgets.QLabel(
+            "青/蓝/金线束独立编码已验证的世界坐标 Bx / By / Bz；"
+            "三组交织强度来自线束几何重叠，浅金色主线为时序方向趋势。"
+            "干涉是可解释的视觉合成，非真实电磁波干涉。默认纸面前沿（世界 −Y）水平面向屏幕：+X 向右、+Y 向纸面远处、+Z 沿笔杆向上；拖动可旋转，R 复位。静止笔杆/纸面仅为方向参照；背面按深度减亮。")
+        caption.setWordWrap(True)
+        caption.setStyleSheet("color:#AAC9BD;font-size:11px")
+        L.addWidget(title)
+        L.addWidget(caption)
+        L.addWidget(self.tabs)
+        L.addLayout(self.form)
+        L.addWidget(self.detail)
 
     def resizeEvent(self, event):
         super().resizeEvent(event)
-        # A stacked FluxPreview needs vertical room; it must not draw two
-        # graphs on top of each other in a squeezed two-column grid.
-        minimum = 400 if self.width() - 20 < 560 else 260
+        # Maintain room for the sphere without changing other Studio panels.
+        minimum = 350 if self.width() - 20 < 560 else 310
         if self.preview.minimumHeight() != minimum:
             self.preview.setMinimumHeight(minimum)
+        legacy_minimum = 400 if self.width() - 20 < 560 else 260
+        if self.raw_preview.minimumHeight() != legacy_minimum:
+            self.raw_preview.setMinimumHeight(legacy_minimum)
 
     def update_data(self, d):
         self.preview.set_data(d)
+        self.raw_preview.set_data(d)
         if not d or not d.get("present"):
             msg="未检测到霍尔三轴数据"
             if d and d.get('reason') == 'unknown_hall_variant_or_invalid_mT':
@@ -161,5 +186,5 @@ class HallPanel(QtWidgets.QWidget):
         self.labels["note"].setText(
             "警告：Hall 数据标志无效或过期" if not d.get('hall_valid', True) else
             ("警告："+str(rt.get("warning")) if not rt.get("compatible",True) else
-             "局部三轴为瞬时量；整体云图采用世界坐标表示，并假设外部磁场近似恒定。"))
+             "世界三轴时序线束及视觉交织；不是实测的周围三维空间磁力线。"))
         self.detail.setPlainText(json.dumps(d,ensure_ascii=False,indent=2))

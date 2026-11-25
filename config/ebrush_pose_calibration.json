@@ -99,6 +99,11 @@
     "shaft_fit_rms_deg_excluding_XN45_R0": 5.02147837,
     "note": "shaft direction is strongly constrained; brush +X roll zero uses UP_R0 index-mark reference"
   },
+  "horizontal_reference": {
+    "tilt_from_vertical_target_deg": 90.0,
+    "tilt_tolerance_deg": 10.0,
+    "min_mark_horizontal": 0.25
+  },
   "calibration_session_board_alignment": {
     "fusion_world_to_board_yaw_deg": -24.56079447,
     "R_board_from_fusion_calibration_session": [

@@ -1,0 +1,78 @@
+{
+  "release": "E-Brush Studio full source with Organic XYZ Visible Inlets v7",
+  "assembled_on": "2026-11-25",
+  "build_method": "verified sequential patch installation into uploaded merged project",
+  "source_archives": [
+    {
+      "role": "merged_base",
+      "file": "E-Brush-as-soft-actuator-main_merged.zip",
+      "sha256": "2a79ef253cee8b25f55cada85914ee8c0a7cdb124f6b8579093cff4bcde407a9"
+    },
+    {
+      "role": "xyz_synthesis_v2",
+      "file": "EBrush_Studio_XYZ_StrokeSynthesis_PATCH_v2_2026-11-25.zip",
+      "sha256": "6396e4d78fca9a0dace7776582ed91f96cc3fd1272f390f147797443880d6abd"
+    },
+    {
+      "role": "flux_interference_v3",
+      "file": "EBrush_Studio_XYZ_Interference_PATCH_v3_2026-11-25.zip",
+      "sha256": "f7dda6f152fd4caf10337bd570f1dc6322ac12235fde447b34367cde6fb12305"
+    },
+    {
+      "role": "paper_camera_v3_1",
+      "file": "EBrush_Studio_PaperFacing_Camera_PATCH_v3_1_2026-11-25.zip",
+      "sha256": "836417aa41493ecf949d9b3579c86ded908ea27208f4efd0fb3b8551d26029fb"
+    },
+    {
+      "role": "organic_xyz_visible_v7",
+      "file": "EBrush_Studio_OrganicXYZ_VisibleInlets_PATCH_v7_2026-11-25.zip",
+      "sha256": "999db80cc6ddcaab14bad153cf8355a791a11f8f43946ddcb8c0af9458174466"
+    }
+  ],
+  "chain": [
+    "merged base",
+    "v2",
+    "v3",
+    "v3.1",
+    "v7"
+  ],
+  "tests": {
+    "scope": "selected Hall/XYZ/paper visualization test files",
+    "passed": 68,
+    "skipped_qt": 1,
+    "failed": 0,
+    "full_project_suite_executed": false
+  },
+  "v7_scene_review": {
+    "passed": true,
+    "scenarios": [
+      "stable",
+      "turn",
+      "intertwine"
+    ],
+    "note": "synthetic Hall input; visual contract only, not measured physical space flux"
+  },
+  "syntax_scan": {
+    "python_files_checked": 151,
+    "parse_passed": 149,
+    "preexisting_nonstandalone_fragments": [
+      "hp60c_ndi_sender/fixed_section.py",
+      "hp60c_ndi_sender/new_section.py"
+    ]
+  },
+  "unverified": [
+    "native PySide6 GUI",
+    "Windows runtime",
+    "live Hall/IMU/BLE and camera hardware"
+  ],
+  "base_diff": {
+    "modified_original_file_count": 2,
+    "added_path_count": 33,
+    "removed_original_file_count": 0,
+    "modified_original_paths": [
+      "studio/hall_mount.py",
+      "studio/hall_panel.py"
+    ],
+    "removed_original_paths": []
+  }
+}

@@ -1,0 +1,310 @@
+--- v6/studio/hall_flux_interference.py
++++ v7/studio/hall_flux_interference.py
+@@ -1,5 +1,5 @@
+ # -*- coding: utf-8 -*-
+-"""E-Brush / Flux Interference v6 — v3.1 natural flow + localized axis correction.
++"""E-Brush / Flux Interference v7 — visually verifiable three-axis organic inlets.
+ 
+ There are deliberately NO arrowheads, resultant-vector construction segments,
+ predefined ring vortices, wave phases, nor spatial Maxwell B(x,y,z) claims.
+@@ -7,6 +7,10 @@
+ Three signed, amplitude-scaled Bx/By/Bz filament families are placed around a
+ *virtual history-integrated trend curve*.  This curve is a picture of measured
+ DIRECTION OVER TIME, not the path of a pen or magnetic field line in a room.
++
++The world-axis inlets are a signed-axis spatial encoding, not measured
++incoming magnetic field lines.  Their *source locations* are chosen display
++locations, not observations of field origin or motion through space.
+ 
+ The 'interference' is explicitly GRAPHICAL: pairwise overlap of independent
+ families in their local display cross section produces interweaving threads and
+@@ -72,6 +76,8 @@
+     pair_overlap: np.ndarray    # N x 3: DATA-BASED graphical strand overlap
+     mixing: np.ndarray          # N: visual, normalized graphical overlap
+     trend_energy: np.ndarray    # N: |B|/one common scale
++    inlet_ranges: tuple = ()         # (axis, start, stop) processed inlet windows
++    inlet_signs: tuple = ()          # measured sign at inlet source, 0 when absent
+ 
+     @property
+     def newest_mT(self):
+@@ -137,60 +143,121 @@
+ 
+ 
+ 
+-def _graft_world_axis_tangents(base_centers, xyz_mT, common_scale, gates,
+-                               *, extent_fraction=.15, axis_presence=.012):
+-    """Localized axis-accurate entrance for the **unchanged v3.1 topology**.
+-
+-    The initial discrete tangent of each visible Bk family is exactly
+-    sign(Bk)*e_k (if the contiguous history run has enough observations).
+-    The difference from v3.1 is a compact C2 perturbation of the ORIGINAL
+-    centerline; it vanishes, with first and second derivatives, at the end of
+-    the short entrance window. All later v3.1 centers remain bit-for-bit
+-    unchanged. The strand cross section, optical treatment and trend are not
+-    redesigned.
+-
+-    Delta_i = (target_first_step - original_first_step) * phi(u_i)/phi(u_1)
+-    phi(u) = u(1-u)^3(1+3u) = u - 6u^3 + 8u^4 - 3u^5
+-
+-    NOTE: This tangent graft is a world-axis visual encoding; it is not a
+-    physical spatial magnetic field-line reconstruction.
++def _bezier7(ctrl, count):
++    """Degree-7 Bézier in 3D, with exact endpoint tangent & acceleration."""
++    from math import comb
++    u=np.linspace(0.,1.,int(count))
++    out=np.zeros((len(u),3),float)
++    for j in range(8):
++        out+= (comb(7,j)*u**j*(1.-u)**(7-j))[:,None]*ctrl[j]
++    return out
++
++
++def _organic_axis_inlets(baseline_centers, baseline_filaments, xyz, common_scale,
++                         gates, *, min_run=24, window_fraction=.39,
++                         required_fraction=.018):
++    """Synthesize three *visible* signed world-axis inlets into a v3.1 flow.
++
++    Unlike the v6 subpixel tangent graft, each family gets an independently
++    oriented 3D curved entrance. These inlet curves occupy ~40% of each valid
++    history episode and preserve every original v3.1 vertex after the join.
++    All 11 filament lanes share the correct signed INITIAL world-axis tangent,
++    not just their invisible centerline.  Endpoint value/1st/2nd derivative
++    are matched to the original historical centerline, and lane offsets blend
++    back to the ORIGINAL material with a zero-slope transition.
++
++    This is an explicit DATA-TO-VISUAL mapping, not real spatial B(x,y,z).
+     """
+-    centers=np.asarray(base_centers,dtype=float).copy()
+-    original=np.asarray(base_centers,dtype=float)
+-    xyz=np.asarray(xyz_mT,dtype=float)
+-    if len(xyz)<9:
+-        return centers
++    n=len(xyz); lanes=baseline_filaments.shape[1]
++    centers=np.array(baseline_centers,dtype=float,copy=True)
++    filaments=np.array(baseline_filaments,dtype=float,copy=True)
+     basis=np.eye(3)
+-    for start,stop in segments(gates,len(xyz)):
+-        size=stop-start
+-        if size<9:
+-            continue
++    windows=[]; measured_sign=[0,0,0]
++    for start,stop in segments(gates,n):
++        if stop-start<min_run: continue
+         for k in range(3):
+-            # If the beginning of a run has no present axis, attach the cue
+-            # where that component first becomes measurable. No phantom axis.
+-            present=np.flatnonzero(np.abs(xyz[start:stop,k])/common_scale >= axis_presence)
+-            if len(present)==0:
+-                continue
+-            a=start+int(present[0])
+-            left=stop-a
+-            if left<9:
+-                continue
+-            m=min(left,max(7,min(19,int(round(extent_fraction*size)))))
+-            if m<3:
+-                continue
+-            base_step=original[a+1,k]-original[a,k]
+-            step_length=float(np.linalg.norm(base_step))
+-            if step_length <= 1e-10:
+-                continue
+-            sign=1.0 if xyz[a,k]>0 else -1.0
+-            desired=sign*step_length*basis[k]
+-            error=desired-base_step
+-            u=np.linspace(0.,1.,m)
+-            shape=u*(1.-u)**3*(1.+3.*u)
+-            # shape[1] > 0, so first *discrete* step is EXACTLY desired.
+-            centers[a:a+m,k]+=shape[:,None]/shape[1]*error[None,:]
+-    return centers
+-
++            active=np.flatnonzero(np.abs(xyz[start:stop,k])/common_scale>=required_fraction)
++            if not len(active):continue
++            a=start+int(active[0]); available=stop-a
++            if available<min_run:continue
++            j=a+min(52,max(22,int(round(available*window_fraction))))
++            if j>=stop-3: j=stop-4
++            if j-a<20:continue
++            m=j-a
++            sign=1 if xyz[a,k]>0 else -1
++            axis=basis[k]*sign
++            mean_fraction=float(np.mean(np.clip(np.abs(xyz[a:j+1,k])/common_scale,0.,1.)))
++            length=.40+.32*np.sqrt(mean_fraction)
++            E=baseline_centers[j,k]
++            # Distributed axis-end location, with a small measured-history
++            # transverse memory to avoid a stiff cartesian pipe. It does NOT
++            # change the inlet tangent which remains sign(Bk)*world_axis_k.
++            old_start=baseline_centers[a,k]
++            transverse=(old_start-E)-np.dot(old_start-E,axis)*axis
++            S=E-length*axis+.16*transverse
++            q=np.empty((8,3),float)
++            q[0]=S
++            # Equal first 2 control-polygon edges => zero initial curvature.
++            start_speed=1.10*length
++            q[1]=S+axis*(start_speed/7.)
++            q[2]=S+axis*(2*start_speed/7.)
++            # Match end derivative and acceleration of ORIGINAL 3D geometry.
++            D=m*(baseline_centers[j,k]-baseline_centers[j-1,k])
++            DD=m*m*(baseline_centers[j,k]-2*baseline_centers[j-1,k]+baseline_centers[j-2,k])
++            q[7]=E
++            q[6]=q[7]-D/7.
++            q[5]=DD/42.-q[7]+2*q[6]
++            # Historic path exerts gentle nonperiodic attraction, while the
++            # 3-axis end conditions still control entrance and join.
++            linear3=q[2]+.34*(q[5]-q[2])
++            linear4=q[2]+.69*(q[5]-q[2])
++            q[3]=.87*linear3+.13*baseline_centers[a+m//3,k]
++            q[4]=.87*linear4+.13*baseline_centers[a+2*m//3,k]
++            curve=_bezier7(q,m+1)
++            # FIRST DISCRETE SEGMENT must also be EXACTLY axis-aligned.
++            first_step=np.dot(curve[1]-curve[0],axis)
++            assert first_step>0
++            curve[1]=curve[0]+first_step*axis
++            # Keep anchor / 1st / 2nd derivatives coherent with baseline.
++            assert np.linalg.norm(curve[-1]-E)<1e-10
++            centers[a:j+1,k]=curve
++            # Parallel-transport cross-section backward from the v3.1 merge.
++            tangent=np.gradient(curve,axis=0)
++            tangent=tangent/np.maximum(np.linalg.norm(tangent,axis=1,keepdims=True),1e-12)
++            tangent[0]=axis;tangent[1]=axis
++            tangent[-1]=D/max(np.linalg.norm(D),1e-12)
++            first_lane=baseline_filaments[k,0,j]-baseline_centers[j,k]
++            sec=first_lane-np.dot(first_lane,tangent[-1])*tangent[-1]
++            if np.linalg.norm(sec)<1e-8:
++                ref=basis[(k+1)%3];sec=ref-np.dot(ref,tangent[-1])*tangent[-1]
++            us=np.empty((m+1,3),float);vs=np.empty((m+1,3),float)
++            us[-1]=sec/np.linalg.norm(sec)
++            vs[-1]=np.cross(tangent[-1],us[-1]); vs[-1]/=np.linalg.norm(vs[-1])
++            for jj in range(m-1,-1,-1):
++                v=us[jj+1]-np.dot(us[jj+1],tangent[jj])*tangent[jj]
++                if np.linalg.norm(v)<1e-7: v=np.cross(vs[jj+1],tangent[jj])
++                us[jj]=v/np.linalg.norm(v)
++                vs[jj]=np.cross(tangent[jj],us[jj]);vs[jj]/=np.linalg.norm(vs[jj])
++            # Spreads remain tied to the original per-axis, shared-scale Hall
++            # magnitude; only the entrance orientation is replaced.
++            for lane in range(lanes):
++                # Original lane phase at the join (v3.1 preserved thereafter).
++                orig=baseline_filaments[k,lane,j]-E
++                phase=np.arctan2(np.dot(orig,vs[-1]),np.dot(orig,us[-1]))
++                radius=np.linalg.norm(baseline_filaments[k,lane,a:j+1]-baseline_centers[a:j+1,k],axis=1)
++                # Constant-radius first two samples => exact signed tangent
++                # for *every filament*, not just centerline.
++                radius[:min(3,len(radius))]=radius[0]
++                offsets=radius[:,None]*(np.cos(phase)*us+np.sin(phase)*vs)
++                off_old=baseline_filaments[k,lane,a:j+1]-baseline_centers[a:j+1,k]
++                qfade=np.clip((np.linspace(0.,1.,m+1)-.70)/.30,0.,1.)
++                smooth=qfade*qfade*qfade*(10.+qfade*(-15.+6*qfade))
++                offsets=(1.-smooth[:,None])*offsets+smooth[:,None]*off_old
++                offsets[1]=offsets[0] # exact projected direction at first sample
++                filaments[k,lane,a:j+1]=curve+offsets
++            windows.append((k,a,j))
++            measured_sign[k]=sign
++    return centers,filaments,tuple(windows),tuple(measured_sign)
+ 
+ def build_flux_interference(snapshot, *, scale_mT=None, max_history=120,
+                             lanes=11, step_angle_deg=12.0,
+@@ -198,10 +265,10 @@
+                             axis_correction=True):
+     """Build rich 3D geometry from valid Hall/IMU time samples.
+ 
+-    The entire v3.1 natural trend, 11-lane transport, visual section twist,
+-    overlap rule, alpha, and widths are preserved. An axis-specific C2
+-    entrance tangent is the ONLY added geometric constraint. Setting
+-    axis_correction=False reproduces the v3.1 geometry exactly.
++    The v3.1 natural trend and 11-lane MAIN organic body are untouched after
++    each inlet join. Independent signed world-axis C2 entrance streamlets are
++    added as integrated beginning sections, including all real filament lanes.
++    axis_correction=False reproduces the v3.1 baseline exactly.
+     """
+     if not snapshot.drawable:
+         return _empty(lanes)
+@@ -290,10 +357,6 @@
+     axial_feeder=.83*feeder_envelope[:,None,None]*(xyz/scale)[:,:,None]*identity[None,:,:]
+     signed_radial=.23*(xyz/scale)[:,:,None]*radial
+     axis_centers=path[:,None,:]+axial_feeder+signed_radial
+-    # v6: only a short entrance tangent is modified. Importantly, neither
+-    # the v3.1 trend curve nor its time-index association is ever reparameterized.
+-    if axis_correction:
+-        axis_centers=_graft_world_axis_tangents(axis_centers,xyz,scale,gate)
+ 
+     # Turning a real direction rotates the section of each strand family;
+     # there is no arbitrary oscillation or time-varying 'wave phase'. For
+@@ -310,6 +373,11 @@
+             lateral=np.cos(angle)[:,None]*uu+np.sin(angle)[:,None]*vv
+             filaments[k,lane]=axis_centers[:,k]+spread[:,None]*lateral
+ 
++    inlet_ranges=();inlet_signs=()
++    if axis_correction:
++        axis_centers,filaments,inlet_ranges,inlet_signs = _organic_axis_inlets(
++            axis_centers,filaments,xyz,scale,gate)
++
+     overlap=np.zeros((n,3),float)
+     # Pairwise Gaussian OVERLAP in real 3D of axis family cross sections.
+     # It is a GRAPHICAL interference proxy, not electromagnetic wave phase.
+@@ -322,7 +390,7 @@
+ 
+     return FluxInterference(True,xyz.copy(),scale,gate,tangent,path,
+                             axis_centers,filaments,frac,overlap,mix,
+-                            magnitude/scale)
++                            magnitude/scale,inlet_ranges,inlet_signs)
+ 
+ 
+ def _line(scene, a,b,rgb,alpha,width,tag,yaw,pitch,center,radius):
+@@ -424,6 +492,17 @@
+             mask &= strength>=.0025   # no phantom family for absent components
+             alpha=np.minimum(245,(46+195*age**.72)*(
+                 .34+.85*np.sqrt(strength)))
++            # Entry must be perceptible in the real camera, not mathematically
++            # correct but hidden in nearly invisible oldest history pixels.
++            for inlet_k,a,j in data.inlet_ranges:
++                if inlet_k==k:
++                    ids=np.arange(n-1)
++                    entry=(ids>=a)&(ids<j)
++                    # Slightly enhanced, soft feathering (not opaque pipes).
++                    fade=np.clip((j-ids)/max(1.,j-a),0.,1.)
++                    alpha=np.where(entry,np.maximum(alpha,
++                              (127+55*np.sqrt(strength))*fade**.38 +
++                              alpha*(1.-fade**.38)),alpha)
+             for lane in range(data.lanes):
+                 width=(.8+.83*strength)*(1.04 if lane==0 else .91)
+                 _polyline(scene,data.filaments[k,lane],mask,rgb,alpha,width,
+@@ -434,6 +513,14 @@
+             _polyline(scene,data.axis_centers[:,k],crest,rgb,
+                       80+140*data.axis_fraction[:-1,k],1.45,
+                       'axis-crest-'+str(k),yaw,pitch,center,radius)
++            # A precise visible central thread traces the signed, 3D inlet,
++            # with its real camera back-dimming still applied.
++            for inlet_k,a,j in data.inlet_ranges:
++                if inlet_k != k:continue
++                entry=mask.copy();entry[:a]=False;entry[j:]=False
++                _polyline(scene,data.axis_centers[:,k],entry,rgb,
++                          135+72*data.axis_fraction[:-1,k],1.38,
++                          'axis-inlet-'+str(k),yaw,pitch,center,radius)
+ 
+         if show_coupling:
+             for ip,(j,k) in enumerate(AXIS_PAIRS):
+@@ -525,9 +612,26 @@
+             'default_aligned':(abs((yaw-DEFAULT_PAPER_YAW_DEG+180.)%360.-180.)<1e-6
+                                 and abs(pitch-DEFAULT_PAPER_PITCH_DEG)<1e-6),
+         }
++    # Screen-readable provenance anchors: these are LABEL metadata, not
++    # magnetic arrowheads or extra field-line geometry. The two points used
++    # for each label come directly from the 3D inlet centerline vertices.
++    inlet_annotations=[]
++    if data.valid and show_history:
++        for k,a,j in data.inlet_ranges:
++            if not show_axes[k]:continue
++            sample=min(a+7,j)
++            pts=np.stack([data.axis_centers[a,k],data.axis_centers[sample,k]])
++            projected,depth=project_ortho(pts,yaw,pitch,center=center,radius=radius)
++            sign=data.inlet_signs[k] if k<len(data.inlet_signs) else 0
++            inlet_annotations.append({
++                'axis':k,'axis_name':AXIS_NAMES[k],
++                'world_axis':('+' if sign>0 else '-')+'XYZ'[k],
++                'source_xy':projected[0],'direction_xy':projected[1]-projected[0],
++                'source_depth':float(depth[0]),'source_xyz':pts[0].copy()})
+     scene.sort(key=lambda item:item['depth'])
+     return {'scene':scene,'reference':ref,'paper_orientation':paper_orientation,
++            'inlet_annotations':tuple(inlet_annotations),
+             'latest_mT':data.newest_mT,
+-            'scale_mT':data.scale_mT,'yaw_deg':yaw,'pitch_deg':pitch,
++            'scale_mT':data.scale_mT,'axis_inlets':data.inlet_ranges,'yaw_deg':yaw,'pitch_deg':pitch,
+             'center':center,'radius':radius,
+             'scientific_semantics':'time-integrated virtual direction trend; graphical strand overlap, not spatial magnetic B(x,y,z)'}

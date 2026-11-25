@@ -9,9 +9,15 @@ from pathlib import Path
 import numpy as np, cv2
 HERE=Path(__file__).resolve().parent;ROOT=HERE.parent;sys.path.insert(0,str(HERE))
 
-def _load_saved_reference(root):
-    """R0 saved at the last lock, else the last committed profile's copy."""
-    side = Path(root)/"runtime"/"last_up0_reference.json"
+def _load_saved_reference(root, horizontal=False):
+    """R0 saved at the last lock, else the last committed profile's copy.
+
+    Each reference mode keeps its own sidecar so a vertical lock never leaks into
+    horizontal mode (the two are ~90 deg apart and would be rejected anyway).
+    """
+    name = ("last_horizontal_reference.json" if horizontal
+            else "last_up0_reference.json")
+    side = Path(root)/"runtime"/name
     try:
         if side.is_file():
             R=np.asarray(json.loads(side.read_text(encoding="utf-8"))["R_board_from_fusion"],float)
@@ -19,6 +25,9 @@ def _load_saved_reference(root):
                 return R
     except Exception:
         pass
+    if horizontal:
+        # No horizontal profile format exists yet; never fall back to a vertical one.
+        return None
     try:
         active=json.loads((Path(root)/"config"/"pose_mapping_profile_active.json")
                           .read_text(encoding="utf-8"))
@@ -50,7 +59,9 @@ from hall_extrinsic import HallExtrinsicCalibration
 from hall_extrinsic_ui import HallExtrinsicPanel
 from responsive_workspace import ResponsiveWorkspace
 from quality_monitor import AcquisitionQualityMonitor
-from material_theme import apply_theme, PALETTES
+from material_theme import apply_theme, PALETTES, MODE_NAMES
+import journey_motion
+from journey import JourneyDirector
 from studio_sections import SectionNavigation, VIEW_PRESETS
 from research_panels import AcquisitionQualityPanel, AgentAuditPanel, RCStudioHandoffPanel, AgentWorkflowPanel
 from acquisition_session import AcquisitionSession
@@ -294,10 +305,18 @@ class Win(QtWidgets.QMainWindow):
     def __init__(self, a):
         super().__init__()
         self._settings = QtCore.QSettings("E-Brush", "Studio")
-        self._theme_mode = self._settings.value("ui/theme", "light")
+        # The theme opens in its night palette; a separate key keeps an old
+        # Material "light" preference from overriding the new default.
+        self._theme_mode = self._settings.value("ui/crane_theme", "dark")
         if self._theme_mode not in PALETTES:
-            self._theme_mode = "light"
+            self._theme_mode = "dark"
         apply_theme(QtWidgets.QApplication.instance(), self._theme_mode)
+        self._motion = journey_motion.state()
+        self._motion.set_mode(self._theme_mode)
+        self._motion.set_enabled(str(self._settings.value("ui/motion", "true")).lower() != "false")
+        self._backdrop = journey_motion.JourneyBackdrop()
+        self._splash_played = False
+        journey_motion.ClickBloom.install(QtWidgets.QApplication.instance())
         self._style_plots()
         self.rcProbeReady.connect(self._on_rc_probe_ready)
         screen = QtWidgets.QApplication.primaryScreen()
@@ -308,7 +327,7 @@ class Win(QtWidgets.QMainWindow):
         else:
             self.resize(1450, 850)
         self.setMinimumSize(720, 520)
-        self.setWindowTitle("E-Brush Studio · Material 3 · 采集 / 标定 / 数据交接")
+        self.setWindowTitle("E-Brush Studio · 采集 / 标定 / 数据交接")
 
         cfg = json.loads((ROOT/"config"/"vision_validation.json").read_text(encoding="utf-8"))
         self.cfg = cfg
@@ -324,14 +343,28 @@ class Win(QtWidgets.QMainWindow):
             self.br.start()
 
         # Core pipelines
-        saved_r0 = _load_saved_reference(ROOT) if a.auto_restore_reference else None
+        _horizontal = (a.heading_mode == "startup_reference_horizontal")
+        saved_r0 = _load_saved_reference(ROOT, horizontal=_horizontal) \
+            if a.auto_restore_reference else None
+        _ref_cfg = {}
+        try:
+            _ref_cfg = (json.loads((ROOT/"config"/"ebrush_pose_calibration.json")
+                                   .read_text(encoding="utf-8"))
+                        .get("horizontal_reference", {}) or {})
+        except Exception:
+            _ref_cfg = {}
         self.pose = PoseMapper(
             ROOT/"config"/"ebrush_pose_calibration.json",
             heading_mode=a.heading_mode,
             reference_enabled=saved_r0 is not None,
             restore_reference=saved_r0,
             auto_restore_tolerance_deg=a.auto_restore_tolerance_deg,
-            persist_reference_path=ROOT/"runtime"/"last_up0_reference.json")
+            persist_reference_path=(ROOT/"runtime"/
+                                    ("last_horizontal_reference.json" if _horizontal
+                                     else "last_up0_reference.json")),
+            ref_tilt_target_deg=float(_ref_cfg.get("tilt_from_vertical_target_deg", 90.0)),
+            ref_tilt_tolerance_deg=float(_ref_cfg.get("tilt_tolerance_deg", 10.0)),
+            ref_mark_horizontal_min=float(_ref_cfg.get("min_mark_horizontal", 0.25)))
         self.mapper_debug = MapperDebug(ROOT)
         self.pose_cal = PoseCalibrationSession(ROOT, self.pose, self.mapper_debug)
         self.hall = HallMountModel(ROOT)
@@ -415,27 +448,58 @@ class Win(QtWidgets.QMainWindow):
         main_layout.setContentsMargins(8, 8, 8, 8)
         main_layout.setSpacing(8)
 
-        self.header = QtWidgets.QWidget()
-        self.header.setObjectName("studio_header")
+        # Painted header: the goat and the marten travel through the chapters
+        # of an acquisition (journey.py decides the chapter from real state;
+        # see _update_journey).
+        self.journey = JourneyDirector(
+            minimum_frames=getattr(getattr(self.agent, "session", None), "minimum_frames", 150))
+        self._last_journey_update = -1.0
+        self.header = journey_motion.JourneyHeader()
         top = QtWidgets.QHBoxLayout(self.header)
-        top.setContentsMargins(14, 9, 14, 9)
-        top.setSpacing(12)
-        branding = QtWidgets.QVBoxLayout()
-        branding.setSpacing(1)
-        brand = QtWidgets.QLabel("E·BRUSH  /  STUDIO")
+        top.setContentsMargins(20, 9, 16, 9)
+        top.setSpacing(10)
+        brand_block = QtWidgets.QWidget()
+        branding = QtWidgets.QVBoxLayout(brand_block)
+        branding.setContentsMargins(0, 0, 0, 0)
+        branding.setSpacing(3)
+        branding.addStretch(1)
+        brand = QtWidgets.QLabel("E·BRUSH STUDIO")
         brand.setObjectName("studio_brand")
         branding.addWidget(brand)
-        subtitle = QtWidgets.QLabel("感知与标定工作台  ·  Material 3")
+        subtitle = QtWidgets.QLabel("笔势感知与标定工作台")
         subtitle.setObjectName("studio_subtitle")
         branding.addWidget(subtitle)
-        top.addLayout(branding, 1)
+        branding.addStretch(1)
+        top.addWidget(brand_block)
+        top.addStretch(1)
+        # Controls are stacked (chapter lamp above the buttons) so the gap where
+        # the goat and the marten walk stays wide even with both side docks open.
+        controls = QtWidgets.QWidget()
+        controls_col = QtWidgets.QVBoxLayout(controls)
+        controls_col.setContentsMargins(0, 0, 0, 0)
+        controls_col.setSpacing(4)
+        buttons_row = QtWidgets.QHBoxLayout()
+        buttons_row.setContentsMargins(0, 0, 0, 0)
+        buttons_row.setSpacing(8)
+        self.link_lamp = journey_motion.SealLamp("毛笔 · 检测中")
+        self.link_lamp.setToolTip("采集旅程的当前章节。数据流动或需关注时圆点呼吸；详细判断以“采集质量”面板为准")
+        controls_col.addWidget(self.link_lamp, 0, QtCore.Qt.AlignRight)
+        self.motion_button = _help_anchor(QtWidgets.QToolButton(), 'ui.motion')
+        self.motion_button.setCheckable(True)
+        self.motion_button.setChecked(self._motion.enabled)
+        self.motion_button.setEnabled(not self._motion.env_locked)
+        self.motion_button.toggled.connect(self._toggle_motion)
+        self._update_motion_button()
+        buttons_row.addWidget(self.motion_button)
         self.theme_button = _help_anchor(QtWidgets.QToolButton(), 'ui.theme')
         self.theme_button.clicked.connect(self._toggle_theme)
         self._update_theme_button()
-        top.addWidget(self.theme_button)
+        buttons_row.addWidget(self.theme_button)
         self.learning_button = _help_anchor(QtWidgets.QPushButton("帮助 · 新手入门"), "ui.help")
         self.learning_button.clicked.connect(lambda: self.learning.open_center(courses=True))
-        top.addWidget(self.learning_button)
+        buttons_row.addWidget(self.learning_button)
+        controls_col.addLayout(buttons_row)
+        top.addWidget(controls)
         main_layout.addWidget(self.header)
 
         self.navigation = SectionNavigation()
@@ -639,6 +703,7 @@ class Win(QtWidgets.QMainWindow):
         self.workspace.set_layout_mode(saved_mode)
         selected = self._settings.value("ui/section", "overview")
         self.navigation.select(selected if selected in VIEW_PRESETS else "overview")
+        self._scroll_veil = journey_motion.ScrollVeil(self.workspace)
         self._sync_sidebars_button()
         self.statusBar().showMessage("E-Brush 负责设备采集和数据交接；训练由 RC Studio 独立执行")
 
@@ -650,17 +715,45 @@ class Win(QtWidgets.QMainWindow):
         self.t.timeout.connect(self.tick)
         self.t.start(16)
 
-    # ---- E-Brush-only navigation, Material theme and RC handoff ----
+    # ---- E-Brush-only navigation, theme, motion and RC handoff ----
     def _select_section(self, name):
         """Select existing QWidget instances; never start a second device reader."""
         labels = set(VIEW_PRESETS[name])
         indices = [i for i, (label, _widget) in enumerate(self._views) if label in labels]
         self.workspace.select_views(indices)
         self._settings.setValue("ui/section", name)
+        veil = getattr(self, "_scroll_veil", None)
+        if veil is not None:          # absent while the window is still being built
+            veil.play()
+            self.header.nudge()
 
     def _update_theme_button(self):
-        self.theme_button.setText("☾ 深色" if self._theme_mode == "light" else "☀ 浅色")
-        self.theme_button.setToolTip("切换 Material 3 浅色 / 深色主题")
+        other = "dark" if self._theme_mode == "light" else "light"
+        self.theme_button.setText(("☾ " if other == "dark" else "☀ ") + MODE_NAMES[other].split(" · ")[0] + "色")
+        self.theme_button.setToolTip(f"当前：{MODE_NAMES[self._theme_mode]}。点击切换到 {MODE_NAMES[other]}")
+
+    def _update_motion_button(self):
+        on = self._motion.enabled
+        self.motion_button.setText("动效 开" if on else "动效 关")
+        self.motion_button.setToolTip(
+            "已由环境变量 EBRUSH_REDUCE_MOTION 关闭动效" if self._motion.env_locked else
+            "开关界面动效（开场、山羊与黄貂的旅程、展卷转场、点击纸屑）。关闭后标题栏显示当前章节的静止画面。采集与录制不受影响")
+
+    def _toggle_motion(self, value):
+        self._motion.set_enabled(value)
+        self._settings.setValue("ui/motion", "true" if self._motion.enabled else "false")
+        self._update_motion_button()
+
+    def paintEvent(self, event):
+        self._backdrop.paint(self)
+
+    def showEvent(self, event):
+        super().showEvent(event)
+        if not self._splash_played:
+            self._splash_played = True
+            if self._motion.enabled:
+                self._splash = journey_motion.JourneySplash(self)
+                self._splash.start()
 
     def _style_plots(self):
         c = PALETTES[self._theme_mode]
@@ -670,7 +763,9 @@ class Win(QtWidgets.QMainWindow):
     def _toggle_theme(self):
         self._theme_mode = "dark" if self._theme_mode == "light" else "light"
         apply_theme(QtWidgets.QApplication.instance(), self._theme_mode)
-        self._settings.setValue("ui/theme", self._theme_mode)
+        self._motion.set_mode(self._theme_mode)
+        self._settings.setValue("ui/crane_theme", self._theme_mode)
+        self.update()
         self._style_plots()
         self._update_theme_button()
         c = PALETTES[self._theme_mode]
@@ -779,6 +874,25 @@ class Win(QtWidgets.QMainWindow):
         self.colormap_params = self.colormap_panel.get_params()
         # Visual patch will pick up new params via HotPatch
 
+    # ---- Journey header (decoration only; reads published state) ----
+    def _update_journey(self, link, force=False):
+        """Pick the story chapter from the link, quality and recording state."""
+        now = self.header.now()
+        if not force and now - self._last_journey_update < 0.2:
+            return
+        self._last_journey_update = now
+        session = None
+        agent = getattr(self, "agent", None)
+        if agent is not None and getattr(agent, "session", None) is not None:
+            try:
+                session = agent.session.status()
+            except Exception:            # the story must never disturb acquisition
+                session = None
+        view = self.journey.update(link=link, quality=self._last_quality, session=session, now=now)
+        self.header.set_view(view)
+        self.link_lamp.set_state(view.lamp_level, view.lamp_text)
+        self.link_lamp.setToolTip(view.tooltip)
+
     # ---- Brush serial reconnection callbacks ----
     def _update_brush_status(self):
         if not getattr(self, 'br', None):
@@ -797,6 +911,7 @@ class Win(QtWidgets.QMainWindow):
             self.brush_status_lbl.setText('状态: 未连接 ✗')
             color = PALETTES[self._theme_mode]['error']
         self.brush_status_lbl.setStyleSheet(f'font-size:12px; color:{color};')
+        self._update_journey(s)
         mode_desc = {'ble': 'C3 BLE', 'wifi': 'C3 Wi-Fi', 'serial': 'S3 USB'}.get(
             s.get('transport'), '未知模式')
         sync_desc = ('已同步' if s.get('clock_synced') else
@@ -962,13 +1077,8 @@ class Win(QtWidgets.QMainWindow):
         if sr is not None and sr.frame_id != self.last_sam_result:
             self.last_sam_result = sr.frame_id
             if sr.mask is not None:
-                vp = self.vest.estimate(sr.mask, sr.camera_context, paper_mask=sr.paper_mask)
+                vp = self.vest.estimate(sr.mask, sr.camera_context)
                 d = {"sam_frame_id": sr.frame_id, "sam_score": sr.score, "sam_latency_ms": sr.latency_ms, "sam_error": sr.error}
-                if sr.paper_mask is not None:
-                    d["paper_score"] = sr.paper_score
-                    d["paper_present"] = True
-                else:
-                    d["paper_present"] = False
                 if vp:
                     d.update({k: v for k, v in vp.items() if k != "mask"})
                 pose = self.state.get("pose")
@@ -982,8 +1092,6 @@ class Win(QtWidgets.QMainWindow):
                 self.last_validation = d
                 self.val.update_result(d)
                 txt = "axis cam " + np.array2string(vp["axis_camera"], precision=3) if vp and vp.get("ok") else "vision fit failed"
-                if sr.paper_mask is not None:
-                    txt += " | paper"
                 self.maskview.set(overlay(sr.camera_context.get("rgb"), sr.mask, txt))
             else:
                 self.last_validation = {"sam_frame_id": sr.frame_id, "sam_error": sr.error, "sam_latency_ms": sr.latency_ms}
@@ -1178,7 +1286,7 @@ class Win(QtWidgets.QMainWindow):
         self._settings.setValue("ui/geometry", self.saveGeometry())
         self._settings.setValue("ui/docks", self.saveState())
         self._settings.setValue("ui/layout_mode", self.workspace.mode)
-        self._settings.setValue("ui/theme", self._theme_mode)
+        self._settings.setValue("ui/crane_theme", self._theme_mode)
         self.agent.close()
         self.sam.close()
         self.hp.close()
@@ -1199,7 +1307,7 @@ def main():
     p.add_argument("--ble-address", help="Optional BLE device address / WinRT device identifier")
     p.add_argument("--port", help="Legacy S3 serial port, e.g. COM7")
     p.add_argument("--baud", type=int, default=921600)
-    p.add_argument("--heading-mode", choices=["startup_reference", "relative", "calibration_session"], default="startup_reference")
+    p.add_argument("--heading-mode", choices=["startup_reference", "startup_reference_horizontal", "relative", "calibration_session"], default="startup_reference")
     p.add_argument("--auto-restore-reference", action=argparse.BooleanOptionalAction, default=True,
                    help="Adopt the last committed R0 on startup once the live upright pose agrees")
     p.add_argument("--auto-restore-tolerance-deg", type=float, default=30.0,

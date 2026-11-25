@@ -1,4 +1,4 @@
-# Native Material 3 UI preview; no camera and no brush serial ownership.
+# Native UI preview (goat-and-marten ink-stroke theme); no camera and no brush serial ownership.
 $ErrorActionPreference = 'Stop'
 $Root = Split-Path -Parent $MyInvocation.MyCommand.Path
 $Python = Join-Path $Root '.venv\Scripts\python.exe'
