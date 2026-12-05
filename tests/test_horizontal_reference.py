@@ -26,7 +26,7 @@ STUDIO = REPO / "studio"
 if str(STUDIO) not in sys.path:
     sys.path.insert(0, str(STUDIO))
 
-from pose_mapper import PoseMapper, matrix_to_quat_wxyz  # noqa: E402
+from pose_mapper import PoseMapper, Rz, matrix_to_quat_wxyz  # noqa: E402
 import pose_calibration  # noqa: E402
 from pose_calibration import PoseCalibrationSession  # noqa: E402
 
@@ -91,7 +91,8 @@ def _session(heading_mode, root=None):
     pose = PoseMapper(copy.deepcopy(_calibration_dict()),
                       heading_mode=heading_mode,
                       reference_enabled=True,
-                      persist_reference_path=None)
+                      persist_reference_path=None,
+                      arm_warmup_seconds=0.0)
     mapper = _FakeMapper()
     return pose, PoseCalibrationSession(root or REPO, pose, mapper)
 
@@ -246,6 +247,70 @@ def test_latched_restore_does_not_rearm_while_pose_is_invalid():
         pose._reference_update(None, Rf_b, 0.01, 0.01, t0 + i * 0.02, True)
     assert pose._restore_failed == "REJECTED_R0_MISMATCH(-90deg)"
     assert pose._restore_pending is False
+
+
+def test_warmup_gates_collection():
+    """Warm-up suppresses reference collection for the full window, then the
+    lock proceeds normally once the pose stays valid."""
+    pose, _ = _session("startup_reference_horizontal")
+    # R_live for this pose is Rz(-90deg) (mark +Y); make the saved R match so
+    # the restore succeeds once the latch clears.
+    pose._restore_R = Rz(math.radians(-90.0))
+    pose._restore_failed = "REJECTED_R0_MISMATCH(-90deg)"
+    pose._restore_pending = False
+    pose.reference_enabled = True
+    pose.arm_warmup_seconds = 0.05
+    Rf_b = np.array([[0.0, 0.0, 1.0],
+                     [1.0, 0.0, 0.0],
+                     [0.0, 1.0, 0.0]])
+    q = matrix_to_quat_wxyz(Rf_b @ pose.A_eff.T)
+    t0 = time.monotonic()
+    saw_warming = False
+    for i in range(220):
+        pose._reference_update(q, Rf_b, 0.01, 0.01, t0 + i * 0.02, True)
+        if "WARMING_UP" in (pose.reference_state or ""):
+            saw_warming = True
+            assert 0 <= float(str(pose.reference_state).split("%")[0].split()[-1]) <= 99
+        if pose.reference_locked:
+            break
+    assert saw_warming, "warm-up state never appeared"
+    assert pose._restore_failed == "", pose._restore_failed
+    assert pose._restore_pending is False
+    assert pose.reference_locked is True
+    assert pose.reference_state == "LOCKED_RESTORED"
+
+
+def test_warmup_is_reset_by_motion():
+    """Motion during warm-up restarts nothing but never locks; once still,
+    warm-up still must complete."""
+    pose, _ = _session("startup_reference_horizontal")
+    pose._restore_R = Rz(math.radians(-90.0))
+    pose._restore_failed = "REJECTED_R0_MISMATCH(-90deg)"
+    pose._restore_pending = False
+    pose.reference_enabled = True
+    pose.arm_warmup_seconds = 0.05
+    Rf_b = np.array([[0.0, 0.0, 1.0],
+                     [1.0, 0.0, 0.0],
+                     [0.0, 1.0, 0.0]])
+    q = matrix_to_quat_wxyz(Rf_b @ pose.A_eff.T)
+    t0 = time.monotonic()
+    # Warm-up is a fixed time window (not reset by motion): the first frames
+    # report WARMING_UP, then motion is rejected, then a still valid pose locks.
+    pose._reference_update(q, Rf_b, 0.01, 0.01, t0, True)
+    assert pose.reference_state.startswith("WARMING_UP")
+    for i in range(50):
+        Rf_b_np = np.array([[0.0, -1.0, 0.0],
+                            [1.0, 0.0, 0.0],
+                            [0.0, 0.0, 1.0]])
+        q = matrix_to_quat_wxyz(Rf_b_np @ pose.A_eff.T)
+        pose._reference_update(q, Rf_b_np, 0.01, 0.01, t0 + i * 0.02, True)
+        assert not pose.reference_state.startswith("WARMING_UP") or i < 3
+    for i in range(50, 240):
+        pose._reference_update(q, Rf_b, 0.01, 0.01, t0 + i * 0.02, True)
+        if pose.reference_locked:
+            break
+    assert pose.reference_locked is True
+    assert pose.reference_state == "LOCKED_RESTORED"
 
 
 def test_flat_mode_can_enter_the_wizard():

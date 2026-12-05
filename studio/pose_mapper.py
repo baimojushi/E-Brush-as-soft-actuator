@@ -83,7 +83,7 @@ class PoseMapper:
                  restore_reference=None, auto_restore_tolerance_deg=30.0,
                  persist_reference_path=None,
                  ref_tilt_target_deg=90.0, ref_tilt_tolerance_deg=10.0,
-                 ref_mark_horizontal_min=0.25):
+                 ref_mark_horizontal_min=0.25, arm_warmup_seconds=5.0):
         if isinstance(calibration,(str,Path)):
             calibration=json.loads(Path(calibration).read_text(encoding="utf-8"))
         self.cal=calibration
@@ -124,6 +124,11 @@ class PoseMapper:
         self._restore_pending=bool(self._restore_R is not None and self.reference_enabled)
         self._restore_failed=""
         self._rearm_t0=None
+        # Gyro bias needs wall-clock time to converge after a (re)start; the
+        # lock must not happen inside that window. _ref_arm_t0 is captured
+        # lazily in the caller's time base (first frame after arming).
+        self.arm_warmup_seconds=float(arm_warmup_seconds)
+        self._ref_arm_t0=None
         self._persist_path=(Path(persist_reference_path)
                             if persist_reference_path else None)
         self._last_token=None
@@ -148,6 +153,7 @@ class PoseMapper:
         self._restore_pending=bool(self._restore_R is not None and self.reference_enabled)
         self._restore_failed=""
         self._rearm_t0=None
+        self._ref_arm_t0=None
         self.R_board_from_fusion=None
         self._ref_q=[]
         self._ref_valid_t0=None
@@ -170,6 +176,7 @@ class PoseMapper:
             raise RuntimeError("Reference arming requires a startup_reference mode")
         self.reference_enabled=True
         self.reset_reference()
+        self._ref_arm_t0=None
         self._restore_pending=False  # a manual confirmation outranks the saved R0
 
     def _persist_locked_reference(self):
@@ -199,6 +206,20 @@ class PoseMapper:
             self._ref_valid_t0=None
             self.reference_state="REJECTED_INVALID_IMU_DATA"
             return
+        # Warm-up: the 6-axis gyro bias estimate needs wall-clock time to settle
+        # after a (re)start, and any residual yaw drift inside this window would
+        # be baked into the lock. Collect nothing until it elapses. _ref_arm_t0
+        # is captured lazily in the caller's time base.
+        if self.arm_warmup_seconds>0:
+            if self._ref_arm_t0 is None:
+                self._ref_arm_t0=now
+            warm=now-self._ref_arm_t0
+            if warm<self.arm_warmup_seconds:
+                self._ref_q.clear()
+                self._ref_valid_t0=None
+                self.reference_state=(f"WARMING_UP "
+                                      f"{min(99,int(100*warm/max(self.arm_warmup_seconds,1e-6)))}%")
+                return
         shaft=Rf_b[:,2]
         vertical=math.degrees(math.acos(np.clip(float(shaft[2]),-1,1)))
         moving=(aerr>self.ref_accel_max or gyro_norm>self.ref_gyro_max)
