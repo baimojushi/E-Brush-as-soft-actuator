@@ -203,6 +203,51 @@ def test_map_frame_reports_mark_horizontal_before_arming():
     assert out["mark_horizontal"] == pytest.approx(1.0, abs=1e-6)
 
 
+def test_latched_restore_rearms_after_a_still_valid_pose():
+    """Option B: a valid, still pose clears the R0-mismatch latch by itself.
+
+    The latch must not be permanent, but it must not chatter either: the pen
+    has to hold a geometrically valid pose for a full stillness window.
+    """
+    pose, _ = _session("startup_reference_horizontal")
+    # Pretend a saved R0 was loaded and already rejected at startup.
+    pose._restore_R = np.eye(3)
+    pose._restore_failed = "REJECTED_R0_MISMATCH(-90deg)"
+    pose._restore_pending = False
+    pose.reference_enabled = True
+
+    Rf_b = np.array([[1.0, 0.0, 0.0],
+                     [0.0, 0.0, 1.0],
+                     [0.0, -1.0, 0.0]])   # shaft horizontal, mark horizontal
+    t0 = time.monotonic()
+
+    # A single valid frame is not enough: the latch holds.
+    pose._reference_update(None, Rf_b, 0.01, 0.01, t0, True)
+    assert pose._restore_failed == "REJECTED_R0_MISMATCH(-90deg)"
+
+    # Holding the valid pose for the full window re-arms the restore.
+    for i in range(1, 90):
+        pose._reference_update(None, Rf_b, 0.01, 0.01, t0 + i * 0.02, True)
+    assert pose._restore_failed == ""
+    assert pose._restore_pending is True
+
+
+def test_latched_restore_does_not_rearm_while_pose_is_invalid():
+    pose, _ = _session("startup_reference_horizontal")
+    pose._restore_R = np.eye(3)
+    pose._restore_failed = "REJECTED_R0_MISMATCH(-90deg)"
+    pose._restore_pending = False
+    pose.reference_enabled = True
+
+    # Upright pose is geometrically invalid in flat mode.
+    Rf_b = np.eye(3)
+    t0 = time.monotonic()
+    for i in range(90):
+        pose._reference_update(None, Rf_b, 0.01, 0.01, t0 + i * 0.02, True)
+    assert pose._restore_failed == "REJECTED_R0_MISMATCH(-90deg)"
+    assert pose._restore_pending is False
+
+
 def test_flat_mode_can_enter_the_wizard():
     """Regression: start() used to raise for any non-vertical mode."""
     _, cal = _session("startup_reference_horizontal")

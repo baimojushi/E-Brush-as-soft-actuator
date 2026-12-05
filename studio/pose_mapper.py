@@ -123,6 +123,7 @@ class PoseMapper:
         self._restore_tol=float(auto_restore_tolerance_deg)
         self._restore_pending=bool(self._restore_R is not None and self.reference_enabled)
         self._restore_failed=""
+        self._rearm_t0=None
         self._persist_path=(Path(persist_reference_path)
                             if persist_reference_path else None)
         self._last_token=None
@@ -146,6 +147,7 @@ class PoseMapper:
         self.reference_state=self._waiting_state()
         self._restore_pending=bool(self._restore_R is not None and self.reference_enabled)
         self._restore_failed=""
+        self._rearm_t0=None
         self.R_board_from_fusion=None
         self._ref_q=[]
         self._ref_valid_t0=None
@@ -192,10 +194,6 @@ class PoseMapper:
         if not self.reference_enabled:
             self.reference_state="WAITING_FOR_UP0_CONFIRMATION"
             return
-        if self._restore_failed:
-            # Latched until a manual UP0 confirmation re-arms the reference.
-            self.reference_state=self._restore_failed
-            return
         if not imu_data_valid:
             self._ref_q.clear()
             self._ref_valid_t0=None
@@ -222,6 +220,29 @@ class PoseMapper:
             if _mh<self.ref_mark_horizontal_min:
                 bad_pose=("REJECTED_MARK_AXIS_NEAR_VERTICAL" if self._horizontal_ref
                           else "REJECTED_X_AXIS_NEAR_VERTICAL")
+
+        # Re-arm the saved-R0 restore attempt (option B) instead of latching
+        # forever: holding a geometrically valid pose still for a full window
+        # clears the latch. The stillness window is what keeps a moving pen
+        # from chattering between REJECTED and COLLECTING.
+        if self._restore_failed:
+            if bad_pose is None and not moving:
+                if self._rearm_t0 is None:
+                    self._rearm_t0=now
+                    self.reference_state=self._restore_failed
+                    return
+                if now-self._rearm_t0<self.reference_seconds:
+                    self.reference_state=self._restore_failed
+                    return
+                self._restore_failed=""
+                self._restore_pending=bool(self._restore_R is not None)
+                self._rearm_t0=None
+                self._ref_q.clear()
+                self._ref_valid_t0=None
+            else:
+                self._rearm_t0=None
+                self.reference_state=self._restore_failed
+                return
         if moving or bad_pose:
             self._ref_q.clear()
             self._ref_valid_t0=None
