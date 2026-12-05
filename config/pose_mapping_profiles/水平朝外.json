@@ -1,0 +1,126 @@
+{
+  "schema": "ebrush.pose_mapping.v3",
+  "name": "水平朝外",
+  "created_unix": 1796409337.6564457,
+  "parent": "演示1",
+  "sensor_calibration": [
+    "20260924_165508_imu_calibration",
+    "20260930_173846_imu_reboot_supplement"
+  ],
+  "rigid_mount": {
+    "R_imu_from_brush": [
+      [
+        -0.03457856,
+        0.00435646,
+        -0.99939249
+      ],
+      [
+        0.99786617,
+        0.0555675,
+        -0.03428352
+      ],
+      [
+        0.05538439,
+        -0.99844543,
+        -0.00626861
+      ]
+    ]
+  },
+  "reference_mode": "horizontal",
+  "startup_reference": {
+    "method": "UP_R0_FLAT",
+    "definition": {
+      "tip": "horizontal_along_paper",
+      "shaft": "perpendicular_to_gravity_90deg",
+      "tail": "horizontal_opposite_tip",
+      "brush_plus_z": "tip_to_tail_in_paper_plane",
+      "r0_index_mark": "imu_pin_header_normal_horizontal_toward_your_right",
+      "r0_definition": "brush +X is the normal of the IMU module pin-header row",
+      "r0_verified_by": "manual_confirmation_not_six_axis_imu"
+    },
+    "heading_absolute": false,
+    "reference_state": "LOCKED",
+    "R_board_from_fusion": [
+      [
+        -0.9971009324625976,
+        -0.07609027850007195,
+        0.0
+      ],
+      [
+        0.07609027850007195,
+        -0.9971009324625976,
+        0.0
+      ],
+      [
+        0.0,
+        0.0,
+        1.0
+      ]
+    ]
+  },
+  "validation": {
+    "reference_state": "LOCKED",
+    "up_r0_tilt_deg": 84.8853985149293,
+    "up0_confirmation": {
+      "r0_direction": "imu_pin_header_normal",
+      "r0_toward": "your_right",
+      "reference_mode": "horizontal",
+      "verified_by": "human_operator",
+      "timestamp_unix": 1796409184.5567465,
+      "tilt_deg_at_confirmation": 84.8715620395729,
+      "mark_horizontal_at_confirmation": 0.9880991180002556
+    },
+    "up_r0_locked": true,
+    "x_live": {
+      "tilt_x_deg": 28.706110791507445,
+      "tilt_y_deg": -84.1014868261511,
+      "reference_mode": "horizontal",
+      "heading_rel_deg": -15.480781856970498
+    },
+    "x_test": {
+      "pass": true,
+      "heading_rel_deg": -15.480781856970498,
+      "criterion": "heading_offset_deg>=15"
+    },
+    "y_live": {
+      "tilt_x_deg": 49.45689666084789,
+      "tilt_y_deg": -83.9854464749794,
+      "reference_mode": "horizontal",
+      "heading_rel_deg": -7.437707729232977
+    },
+    "y_test": {
+      "pass": true,
+      "heading_rel_deg": -7.437707729232977,
+      "criterion": "heading_offset_deg<=8"
+    },
+    "roll_live_delta_deg": 45.965237196687326,
+    "roll_test": {
+      "relative_pass": true,
+      "delta_deg": 45.965237196687326,
+      "absolute_verified": false
+    }
+  },
+  "quality_score": 100,
+  "mapper_override": {
+    "schema": "ebrush.mapper_debug.v1",
+    "board_xyz_deg": [
+      0.0,
+      0.0,
+      0.0
+    ],
+    "brush_xyz_deg": [
+      0.0,
+      0.0,
+      0.0
+    ],
+    "active_version": "演示1",
+    "formula": "R_board_debug @ R_mapper @ R_brush_debug",
+    "name": "水平朝外",
+    "saved_unix": 1796409337.6556158
+  },
+  "limitations": {
+    "absolute_heading": false,
+    "absolute_roll": "UNVERIFIED",
+    "r0_direction": "USER_CONFIRMED"
+  }
+}
