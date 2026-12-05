@@ -37,6 +37,11 @@ struct SensorState {
   bool hall_ready = false;
   bool hall_is_mmc = false;
   bool imu_ready = false;
+  // Chip-level additive (bridge) offset from a SET/RESET pair, in link16
+  // counts. Only the MMC5983MA carries one; the TMAG5273 has none.
+  int32_t hall_off[3] = {0, 0, 0};
+  bool hall_off_valid = false;
+  int hall_off_fail = 0;
   uint32_t hall_last = 0;
   uint32_t imu_last = 0;
   uint32_t hall_retry_at = 0;
@@ -210,6 +215,23 @@ bool tryHallAddress(uint8_t address) {
     state.hall_manufacturer_msb = 0;
     state.hall_device_id = hallMmc.productId();
     state.hall_init_error = static_cast<uint8_t>(hallMmc.lastInitError());
+    // Measure the bridge offset once, right after init. This pairs a manual
+    // SET pulse with a manual RESET pulse (each followed by TM_M) and leaves
+    // the chip back in continuous mode.
+    state.hall_off[0] = state.hall_off[1] = state.hall_off[2] = 0;
+    state.hall_off_valid = false;
+    state.hall_off_fail = 0;
+    if (ok) {
+      Mmc5983ma::Offset off{};
+      if (hallMmc.measureSetReset(off, /*restoreContinuous=*/true)) {
+        state.hall_off[0] = off.x;
+        state.hall_off[1] = off.y;
+        state.hall_off[2] = off.z;
+        state.hall_off_valid = true;
+      } else {
+        state.hall_off_fail = hallMmc.lastFailCode();
+      }
+    }
   } else {
     ok = hallTmag.begin(hallBus, address, HALL_AVG_CODE, false);
     state.hall_is_mmc = false;
@@ -218,6 +240,10 @@ bool tryHallAddress(uint8_t address) {
     state.hall_manufacturer_msb = hallTmag.manufacturerMsb();
     state.hall_device_id = hallTmag.deviceIdRaw();
     state.hall_init_error = static_cast<uint8_t>(hallTmag.lastInitError());
+    // No additive-offset calibration exists for this part.
+    state.hall_off[0] = state.hall_off[1] = state.hall_off[2] = 0;
+    state.hall_off_valid = true;
+    state.hall_off_fail = 0;
   }
   if (!ok) return false;
   state.hall_i2c_address = address;
@@ -237,9 +263,10 @@ bool readHallSample(Tmag5273::Sample& out, bool& fresh) {
   if (!hallMmc.readSample(mmc, fresh)) return false;
   if (fresh) {
     out.temp_raw = mmc.temp_raw;
-    out.x_raw = mmc.x_raw;
-    out.y_raw = mmc.y_raw;
-    out.z_raw = mmc.z_raw;
+    // Subtract the chip-level bridge offset so downstream sees B, not B + c.
+    out.x_raw = static_cast<int16_t>(mmc.x_raw - state.hall_off[0]);
+    out.y_raw = static_cast<int16_t>(mmc.y_raw - state.hall_off[1]);
+    out.z_raw = static_cast<int16_t>(mmc.z_raw - state.hall_off[2]);
     out.conv_status = mmc.conv_status;
     out.device_status = mmc.device_status;
   }
@@ -360,6 +387,10 @@ void sampleSensors(uint32_t scheduled, bool overrun) {
       out.status |= BrushProtocol::STATUS_HALL_VALID;
       // MMC STATUS bit 1 means temperature ready, not a diagnostic alert.
       if (!state.hall_is_mmc && (state.h.conv_status & 0x02))
+        out.status |= BrushProtocol::STATUS_HALL_DIAG;
+      // An MMC whose bridge offset could not be measured is reporting B + c;
+      // flag it so the host knows the values are uncompensated.
+      if (state.hall_is_mmc && !state.hall_off_valid)
         out.status |= BrushProtocol::STATUS_HALL_DIAG;
       if (abs(state.h.x_raw) > 31000 || abs(state.h.y_raw) > 31000 ||
           abs(state.h.z_raw) > 31000) out.status |= BrushProtocol::STATUS_HALL_NEAR_SAT;
