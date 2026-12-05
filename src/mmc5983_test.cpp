@@ -32,6 +32,21 @@ void loop() {
                   ready ? "OK" : "FAIL", sensor.productId(),
                   static_cast<unsigned>(sensor.lastInitError()));
     if (!ready) { delay(20); return; }
+    // One-shot additive zero-field offset from a manual SET/RESET pair.
+    Mmc5983ma::Offset off{};
+    const bool ok = sensor.measureSetReset(off);
+    const float lsb = HallUnits::lsbPerMilliTesla(3);
+    if (ok) {
+      Serial.printf("SET = (%d,%d,%d)  RESET = (%d,%d,%d)\n",
+                    off.set_x, off.set_y, off.set_z,
+                    off.rst_x, off.rst_y, off.rst_z);
+      Serial.printf("offset (SET-RESET)/2 = (%d,%d,%d)  = (%.5f,%.5f,%.5f) mT\n",
+                    off.x, off.y, off.z,
+                    off.x / lsb, off.y / lsb, off.z / lsb);
+      Serial.println("offset valid=true  (continuous mode restored)");
+    } else {
+      Serial.println("SET/RESET pairing FAILED (I2C or conversion)");
+    }
   }
   Mmc5983ma::Sample sample{};
   bool fresh = false;

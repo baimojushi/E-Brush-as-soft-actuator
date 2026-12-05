@@ -29,19 +29,38 @@ class Mmc5983ma {
   // measurement at this polling instant, so the caller must retain its last
   // value and timestamp rather than counting a sample or I2C failure.
   bool readSample(Sample& out, bool& fresh);
+
+  // Additive zero-field offset measured by pairing a manual SET pulse with a
+  // manual RESET pulse: offset = (SET - RESET) / 2. This cancels the bridge
+  // offset and the sensor's own hard-iron bias, which a single conversion
+  // cannot separate from the external field.
+  struct Offset {
+    int32_t set_x = 0, set_y = 0, set_z = 0;   // link16 counts
+    int32_t rst_x = 0, rst_y = 0, rst_z = 0;   // link16 counts
+    int32_t x = 0, y = 0, z = 0;               // (SET - RESET) / 2
+    bool valid = false;
+  };
+  bool measureSetReset(Offset& out);
+  const Offset& lastOffset() const { return offset_; }
+
   uint8_t productId() const { return product_id_; }
   uint8_t address() const { return address_; }
   InitError lastInitError() const { return error_; }
   // Public for deterministic host-side decoding regression tests.
   static uint32_t unpack18(const uint8_t* bytes, uint8_t axis);
+  static int32_t offsetFromPair(int32_t set_link16, int32_t rst_link16) {
+    return (set_link16 - rst_link16) / 2;
+  }
 
  private:
   bool writeReg(uint8_t reg, uint8_t val);
   bool readReg(uint8_t reg, uint8_t& val);
   bool readBytes(uint8_t reg, uint8_t* bytes, size_t n);
+  bool readLink16(int32_t& x, int32_t& y, int32_t& z);
 
   TwoWire* wire_ = nullptr;
   uint8_t address_ = 0x30;
   uint8_t product_id_ = 0;
   InitError error_ = InitError::NONE;
+  Offset offset_{};
 };

@@ -66,5 +66,19 @@ int main() {
   setAxis(wire,2,131072);
   assert(m.readSample(sample,fresh) && fresh);
   assert(sample.x_raw == -32768 && sample.y_raw == 32767 && sample.z_raw == 0);
-  std::puts("OK: MMC ID, config, 18-to-16 signed conversion, W1C, fresh, I2C errors");
+
+  // SET/RESET pairing: offset = (SET - RESET) / 2.
+  assert(Mmc5983ma::offsetFromPair(1000, 200) == 400);
+  assert(Mmc5983ma::offsetFromPair(200, 1000) == -400);
+  assert(Mmc5983ma::offsetFromPair(500, 500) == 0);
+
+  // A bus error during the manual sequence must fail closed and still leave
+  // the sensor back in continuous mode.
+  wire.fail_next_read = true;
+  Mmc5983ma::Offset off{};
+  assert(!m.measureSetReset(off));
+  assert(!off.valid);
+  assert(wire.regs[0x0B] == 0xBE);   // continuous mode restored
+
+  std::puts("OK: MMC ID, config, 18-to-16 signed conversion, W1C, fresh, I2C errors, SET/RESET pairing");
 }
