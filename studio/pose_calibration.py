@@ -16,7 +16,20 @@ UP0_DEFINITION = {
     "shaft": "vertical",
     "tail": "up_away_from_paper",
     "brush_plus_z": "tip_to_tail_same_as_board_plus_z",
-    "r0_index_mark": "toward_board_plus_x_writer_right",
+    "r0_index_mark": "imu_pin_header_normal_toward_your_right",
+    "r0_definition": "brush +X is the normal of the IMU module pin-header row",
+    "r0_verified_by": "manual_confirmation_not_six_axis_imu",
+}
+# Laid-flat variant: the shaft rests on the desktop, so gravity gives no
+# information about roll and the pin-header normal must face sideways to
+# define heading.
+FLAT_UP0_DEFINITION = {
+    "tip": "horizontal_along_paper",
+    "shaft": "perpendicular_to_gravity_90deg",
+    "tail": "horizontal_opposite_tip",
+    "brush_plus_z": "tip_to_tail_in_paper_plane",
+    "r0_index_mark": "imu_pin_header_normal_horizontal_toward_your_right",
+    "r0_definition": "brush +X is the normal of the IMU module pin-header row",
     "r0_verified_by": "manual_confirmation_not_six_axis_imu",
 }
 
@@ -54,13 +67,23 @@ class PoseCalibrationSession:
         self._last_up0_pose = None
         self._last_up0_pose_at = None
 
+    @property
+    def _flat(self):
+        """Laid-flat reference mode: shaft ~horizontal, R0 mark sideways."""
+        return bool(getattr(self.pose, "_horizontal_ref", False))
+
     def start(self):
-        if self.pose.heading_mode != "startup_reference":
-            raise RuntimeError("UP0 wizard requires heading_mode=startup_reference")
+        if self.pose.heading_mode not in ("startup_reference",
+                                         "startup_reference_horizontal"):
+            raise RuntimeError(
+                "UP0 wizard requires heading_mode=startup_reference "
+                "or startup_reference_horizontal")
         self.pose.disarm_reference()
         self.reset()
         self.started_unix = time.time()
-        self._enter("ON_STAND")
+        # A laid-flat reference is placed on the paper, never on the stand, so
+        # the stand/pick-up stages have no physical meaning in that mode.
+        self._enter("UP_R0" if self._flat else "ON_STAND")
         return self.state()
 
     def cancel(self):
@@ -109,16 +132,18 @@ class PoseCalibrationSession:
         self.message = {
             "ON_STAND": "Keep brush still on stand",
             "PICK_UP": "Remove brush from stand",
-            "UP_R0": "Place brush UP0 and confirm R0 points to board +X",
+            "UP_R0": ("Lay brush flat; face the IMU pin-header normal toward your right"
+                      if self._flat else
+                      "Place brush UP0; face the IMU pin-header normal toward your right"),
             "UP_R0_ARMED": "Hold UP0 still until reference locks",
-            "X_TEST": "Tilt brush tail toward board +X / right",
-            "Y_TEST": "Tilt brush tail toward board +Y / away",
+            "X_TEST": "Tilt brush tail toward your right (+X)",
+            "Y_TEST": "Tilt brush tail away from you (+Y)",
             "ROLL_TEST": "Keep shaft near vertical and rotate brush about its shaft",
             "REVIEW": "Review and commit mapping",
         }.get(stage, stage)
 
     def confirm_up0(self):
-        """User acknowledges absolute R0 direction; vertical still checked by IMU."""
+        """User acknowledges the R0 direction; IMU still checks the pose gate."""
         if self.stage != "UP_R0":
             raise RuntimeError("请先进入 UP0 参考姿态步骤")
         p = self._last_up0_pose
@@ -127,18 +152,37 @@ class PoseCalibrationSession:
                 or time.monotonic() - self._last_up0_pose_at > 0.5):
             raise RuntimeError("最近 0.5 秒内没有收到有效的新 IMU 位姿数据")
         tilt = float(p.get("up0_tilt_deg", math.inf))
-        if not math.isfinite(tilt) or tilt > self.pose.ref_vertical_max:
-            raise RuntimeError(
-                f"笔杆未竖直：当前倾角 {tilt:.1f}°，允许 ≤ {self.pose.ref_vertical_max:.1f}°"
-            )
+        if not math.isfinite(tilt):
+            raise RuntimeError("无法读取笔杆倾角，请检查 IMU 数据")
+        if self._flat:
+            target = float(getattr(self.pose, "ref_tilt_target", 90.0))
+            tol = float(getattr(self.pose, "ref_tilt_tolerance", 10.0))
+            if abs(tilt - target) > tol:
+                raise RuntimeError(
+                    f"笔杆未放平：当前与竖直夹角 {tilt:.1f}°，"
+                    f"需 {target:.0f}±{tol:.0f}°")
+            mh = p.get("mark_horizontal")
+            need = float(getattr(self.pose, "ref_mark_horizontal_min", 0.25))
+            if mh is None or float(mh) < need:
+                raise RuntimeError(
+                    f"IMU 引脚排法向未转向水平：当前水平投影 {float(mh or 0):.2f}，"
+                    f"需 ≥ {need:.2f}；请绕笔杆自转，让引脚排法向朝水平方向")
+        else:
+            if tilt > self.pose.ref_vertical_max:
+                raise RuntimeError(
+                    f"笔杆未竖直：当前倾角 {tilt:.1f}°，允许 ≤ {self.pose.ref_vertical_max:.1f}°"
+                )
         if not bool(p.get("imu_data_valid", False)):
             raise RuntimeError("缺少有效加速度、陀螺仪或四元数数据")
         self._up0_confirmed = True
         self.results["up0_confirmation"] = {
-            "r0_mark_board_plus_x": True,
+            "r0_direction": "imu_pin_header_normal",
+            "r0_toward": "your_right",
+            "reference_mode": "horizontal" if self._flat else "vertical",
             "verified_by": "human_operator",
             "timestamp_unix": time.time(),
             "tilt_deg_at_confirmation": tilt,
+            "mark_horizontal_at_confirmation": p.get("mark_horizontal"),
         }
         self.pose.arm_reference()
         self.message = "Hold UP0 still until reference locks"
@@ -245,28 +289,67 @@ class PoseCalibrationSession:
             self.results["reference_state"] = self.pose.reference_state
             self.results["up_r0_tilt_deg"] = float(pose.get("up0_tilt_deg", math.inf))
             if self._up0_confirmed and self.pose.reference_locked and pose.get("reference_locked"):
-                if float(pose.get("up0_tilt_deg", math.inf)) <= self.pose.ref_vertical_max:
+                tilt_now = float(pose.get("up0_tilt_deg", math.inf))
+                if self._flat:
+                    target = float(getattr(self.pose, "ref_tilt_target", 90.0))
+                    tol = float(getattr(self.pose, "ref_tilt_tolerance", 10.0))
+                    pose_ok = abs(tilt_now - target) <= tol
+                else:
+                    pose_ok = tilt_now <= self.pose.ref_vertical_max
+                if pose_ok:
                     self.results["up_r0_locked"] = True
                     self.results["reference_state"] = "LOCKED"
                     self._enter("X_TEST")
         elif self.stage == "X_TEST" and pose.get("reference_locked"):
             tx = float(pose.get("tilt_x_deg", math.nan))
             ty = float(pose.get("tilt_y_deg", math.nan))
-            self.results["x_live"] = {"tilt_x_deg": tx, "tilt_y_deg": ty}
-            if math.isfinite(tx) and math.isfinite(ty) and tx >= 15 and abs(tx) >= 1.5 * abs(ty):
+            self.results["x_live"] = {"tilt_x_deg": tx, "tilt_y_deg": ty,
+                                      "reference_mode": "horizontal" if self._flat else "vertical"}
+            if self._flat:
+                # The shaft already lies in the paper plane, so mounting tilt
+                # cannot reach 15 deg in the vertical sense. Use the heading
+                # offset of the R0 mark instead: the intended test is to yaw
+                # the brush so the mark swings toward board +X.
+                dh = pose.get("heading_rel_deg")
+                hd = float(dh) if dh is not None else math.nan
+                self.results["x_live"]["heading_rel_deg"] = hd
+                if math.isfinite(hd) and abs(hd) >= 15:
+                    self.results["x_test"] = {"pass": True, "heading_rel_deg": hd,
+                                              "criterion": "heading_offset_deg>=15"}
+                    self._enter("Y_TEST")
+            elif math.isfinite(tx) and math.isfinite(ty) and tx >= 15 and abs(tx) >= 1.5 * abs(ty):
                 self.results["x_test"] = {"pass": True, "tilt_x_deg": tx, "cross_y_deg": ty}
                 self._enter("Y_TEST")
         elif self.stage == "Y_TEST" and pose.get("reference_locked"):
             tx = float(pose.get("tilt_x_deg", math.nan))
             ty = float(pose.get("tilt_y_deg", math.nan))
-            self.results["y_live"] = {"tilt_x_deg": tx, "tilt_y_deg": ty}
-            if math.isfinite(tx) and math.isfinite(ty) and ty >= 15 and abs(ty) >= 1.5 * abs(tx):
+            self.results["y_live"] = {"tilt_x_deg": tx, "tilt_y_deg": ty,
+                                      "reference_mode": "horizontal" if self._flat else "vertical"}
+            if self._flat:
+                # Second flat-plane check: lift / re-seat the brush so the
+                # recorded heading returns to the reference. A yaw that was
+                # undone proves the reading tracks the mark, not noise.
+                dh = pose.get("heading_rel_deg")
+                hd = float(dh) if dh is not None else math.nan
+                self.results["y_live"]["heading_rel_deg"] = hd
+                if math.isfinite(hd) and abs(hd) <= 8:
+                    self.results["y_test"] = {"pass": True, "heading_rel_deg": hd,
+                                              "criterion": "heading_offset_deg<=8"}
+                    self._enter("ROLL_TEST")
+            elif math.isfinite(tx) and math.isfinite(ty) and ty >= 15 and abs(ty) >= 1.5 * abs(tx):
                 self.results["y_test"] = {"pass": True, "tilt_y_deg": ty, "cross_x_deg": tx}
                 self._enter("ROLL_TEST")
         elif self.stage == "ROLL_TEST" and pose.get("reference_locked"):
             tilt = float(pose.get("tilt_from_vertical_deg", math.inf))
             r = pose.get("roll_about_brush_rel_deg")
-            if r is not None and math.isfinite(float(r)) and tilt < 15:
+            # Flat mode has no vertical tilt to hold: the shaft is already
+            # ~90 deg from gravity and the roll axis is the shaft itself.
+            if self._flat:
+                shaft_ok = abs(tilt - float(getattr(self.pose, "ref_tilt_target", 90.0))) <= \
+                    float(getattr(self.pose, "ref_tilt_tolerance", 10.0))
+            else:
+                shaft_ok = tilt < 15
+            if r is not None and math.isfinite(float(r)) and shaft_ok:
                 if self._roll0 is None:
                     self._roll0 = float(r)
                 delta = (float(r) - self._roll0 + 180) % 360 - 180
@@ -281,6 +364,15 @@ class PoseCalibrationSession:
         return self.state()
 
     def quality(self):
+        if self._flat:
+            # No stand stage in flat mode; redistribute that weight so 100 is
+            # still reachable once every remaining check passes.
+            return sum((
+                30 if self.results.get("up_r0_locked") and self.results.get("up0_confirmation") else 0,
+                25 if self.results.get("x_test", {}).get("pass") else 0,
+                25 if self.results.get("y_test", {}).get("pass") else 0,
+                20 if self.results.get("roll_test", {}).get("relative_pass") else 0,
+            ))
         return sum((
             20 if self.samples.get("stand") else 0,
             25 if self.results.get("up_r0_locked") and self.results.get("up0_confirmation") else 0,
@@ -291,7 +383,8 @@ class PoseCalibrationSession:
 
     def can_commit(self):
         r = self.results
-        return (self.stage == "REVIEW" and bool(self.samples.get("stand"))
+        stand_ok = True if self._flat else bool(self.samples.get("stand"))
+        return (self.stage == "REVIEW" and stand_ok
                 and bool(r.get("up0_confirmation")) and bool(r.get("up_r0_locked"))
                 and bool(r.get("x_test", {}).get("pass"))
                 and bool(r.get("y_test", {}).get("pass"))
@@ -306,7 +399,8 @@ class PoseCalibrationSession:
             "started_unix": self.started_unix,
             "quality_score": self.quality(),
             "results": self.results,
-            "up0_definition": UP0_DEFINITION,
+            "reference_mode": "horizontal" if self._flat else "vertical",
+            "up0_definition": FLAT_UP0_DEFINITION if self._flat else UP0_DEFINITION,
             "up0_confirmation_required": self.stage == "UP_R0" and not self._up0_confirmed,
             "reference_state": self.pose.reference_state,
             "mapper": self.mapper.state(),
@@ -327,9 +421,10 @@ class PoseCalibrationSession:
             "created_unix": time.time(), "parent": self._active_name(),
             "sensor_calibration": self.pose.cal.get("created_from"),
             "rigid_mount": {"R_imu_from_brush": np.asarray(self.pose.A).tolist()},
+            "reference_mode": "horizontal" if self._flat else "vertical",
             "startup_reference": {
-                "method": "UP_R0",
-                "definition": UP0_DEFINITION,
+                "method": "UP_R0_FLAT" if self._flat else "UP_R0",
+                "definition": FLAT_UP0_DEFINITION if self._flat else UP0_DEFINITION,
                 "heading_absolute": False,
                 "reference_state": self.results.get("reference_state"),
                 # Persisted so a restart can re-adopt R0 without a manual confirm.
@@ -344,8 +439,11 @@ class PoseCalibrationSession:
         }
         p = self.dir / (name + ".json")
         p.write_text(json.dumps(prof, ensure_ascii=False, indent=2), encoding="utf-8")
+        # Write the active pointer as UTF-8 explicitly. On Windows a Chinese
+        # profile path written with the default locale encoding (cp936) gets
+        # mojibake'd, and the stored path then fails is_file() on reload.
         self.active_path.write_text(
-            json.dumps({"active": name, "path": str(p)}, ensure_ascii=False, indent=2),
+            json.dumps({"active": name, "path": p.as_posix()}, ensure_ascii=False, indent=2),
             encoding="utf-8",
         )
         self.stage = "COMMITTED"
@@ -384,6 +482,6 @@ class PoseCalibrationSession:
         self.mapper.active_version = name
         self.mapper.persist()
         self.active_path.write_text(json.dumps(
-            {"active": name, "path": str(p)}, ensure_ascii=False, indent=2
+            {"active": name, "path": p.as_posix()}, ensure_ascii=False, indent=2
         ), encoding="utf-8")
         return d

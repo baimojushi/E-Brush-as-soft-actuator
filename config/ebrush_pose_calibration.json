@@ -6,13 +6,13 @@
   ],
   "coordinate_frames": {
     "board": {
-      "+X": "right on paper",
-      "+Y": "away from writer",
+      "+X": "你的右边 (your right)",
+      "+Y": "远离你 (away from you)",
       "+Z": "up from paper"
     },
     "brush": {
       "+Z": "tip -> tail/shaft",
-      "+X": "R0 index-mark direction",
+      "+X": "IMU module pin-header normal (IMU 模块引脚排的法向)",
       "+Y": "right-handed: Z cross X"
     }
   },
@@ -97,7 +97,7 @@
     ],
     "shaft_fit_excluded_label": "XN45_R0",
     "shaft_fit_rms_deg_excluding_XN45_R0": 5.02147837,
-    "note": "shaft direction is strongly constrained; brush +X roll zero uses UP_R0 index-mark reference"
+    "note": "shaft direction is strongly constrained; brush +X roll zero uses the UP_R0 IMU pin-header normal reference"
   },
   "horizontal_reference": {
     "tilt_from_vertical_target_deg": 90.0,
@@ -144,7 +144,8 @@
   },
   "runtime_policy": {
     "recommended_heading_mode": "startup_reference",
-    "startup_reference_instruction": "At program start hold brush in UP_R0: shaft vertical, R0 index mark facing board +X. Keep still until REFERENCE LOCKED.",
+    "startup_reference_instruction": "At program start hold brush in UP_R0: shaft vertical, IMU module pin-header normal facing your right (board +X). Keep still until REFERENCE LOCKED.",
+    "horizontal_reference_instruction": "Lay the brush flat on the paper: shaft horizontal (90+-10 deg from vertical), IMU module pin-header normal turned sideways toward your right (board +X). Keep still until REFERENCE LOCKED.",
     "absolute_observable": [
       "gravity-referenced tilt / brush shaft direction"
     ],

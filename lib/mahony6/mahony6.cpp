@@ -1,9 +1,32 @@
 #include "mahony6.h"
 #include <math.h>
 
+namespace {
+// A held pen is never perfectly still, so the gate has to tolerate tremor
+// while still rejecting real motion. 0.9 deg/s of gyro and 0.05 g of
+// gravity error are wide enough for hand tremor, far below intentional
+// rotation.
+constexpr float kStillGyroRadS = 0.0157f;   // ~0.9 deg/s
+constexpr float kStillAccelG = 0.05f;       // |‖a‖ - 1 g|
+constexpr uint32_t kStillMinSamples = 100;  // 0.5 s at 200 Hz
+constexpr float kBiasAlpha = 0.0078125f;    // 1/128, ~1 s convergence
+}  // namespace
+
 void Mahony6::reset() {
   q0_ = 1.0f; q1_ = q2_ = q3_ = 0.0f;
   integral_x_ = integral_y_ = integral_z_ = 0.0f;
+  still_n_ = 0;
+}
+
+void Mahony6::setGyroBiasAuto(bool enabled) {
+  bias_auto_ = enabled;
+  if (!enabled) clearGyroBias();
+}
+
+void Mahony6::clearGyroBias() {
+  bias_x_ = bias_y_ = bias_z_ = 0.0f;
+  have_bias_ = false;
+  still_n_ = 0;
 }
 
 bool Mahony6::update(float gx, float gy, float gz,
@@ -14,7 +37,34 @@ bool Mahony6::update(float gx, float gy, float gz,
   const float an2 = ax * ax + ay * ay + az * az;
   if (an2 < 1e-8f) return false;
 
-  const float inv_an = 1.0f / sqrtf(an2);
+  const float an = sqrtf(an2);
+  const float gnorm = sqrtf(gx * gx + gy * gy + gz * gz);
+
+  // Learn the gyro zero-rate offset while the sensor is held still. The
+  // estimate freezes as soon as real motion starts, so a moving pen never
+  // contaminates it.
+  if (bias_auto_) {
+    if (fabsf(an - 1.0f) < kStillAccelG && gnorm < kStillGyroRadS) {
+      if (still_n_ < kStillMinSamples) {
+        ++still_n_;
+      } else {
+        bias_x_ += kBiasAlpha * (gx - bias_x_);
+        bias_y_ += kBiasAlpha * (gy - bias_y_);
+        bias_z_ += kBiasAlpha * (gz - bias_z_);
+        have_bias_ = true;
+      }
+    } else {
+      still_n_ = 0;
+    }
+  }
+
+  if (have_bias_) {
+    gx -= bias_x_;
+    gy -= bias_y_;
+    gz -= bias_z_;
+  }
+
+  const float inv_an = 1.0f / an;
   ax *= inv_an; ay *= inv_an; az *= inv_an;
 
   // 由当前四元数估计重力方向

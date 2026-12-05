@@ -21,11 +21,43 @@ def _length3(v) -> float:
 
 
 class Mahony6:
+    """6-axis Mahony filter, mirroring lib/mahony6.
+
+    Yaw is unobservable from gravity, so a gyro zero-rate offset integrates
+    into a heading ramp. `bias_auto` learns that offset while the sensor is
+    held still and subtracts it. This is a stopgap; absolute heading needs a
+    magnetometer.
+    """
+
+    # A held pen trembles; the gate must tolerate that yet reject real motion.
+    _STILL_GYRO_RAD_S = 0.0157      # ~0.9 deg/s
+    _STILL_ACCEL_G = 0.05           # |‖a‖ - 1 g|
+    _STILL_MIN_SAMPLES = 100        # 0.5 s at 200 Hz
+    _BIAS_ALPHA = 0.0078125         # 1/128, ~1 s convergence
+
     def __init__(self):
+        self._bias_auto = True
+        self._bias = [0.0, 0.0, 0.0]
+        self._have_bias = False
         self.reset()
 
     def reset(self):
         self.q = [1.0, 0.0, 0.0, 0.0]
+        self._still_n = 0
+
+    def set_gyro_bias_auto(self, enabled: bool) -> None:
+        self._bias_auto = bool(enabled)
+        if not enabled:
+            self.clear_gyro_bias()
+
+    def clear_gyro_bias(self) -> None:
+        self._bias = [0.0, 0.0, 0.0]
+        self._have_bias = False
+        self._still_n = 0
+
+    @property
+    def gyro_bias(self):
+        return tuple(self._bias) if self._have_bias else None
 
     def update(self, gx: float, gy: float, gz: float,
                ax: float, ay: float, az: float, dt: float) -> bool:
@@ -34,7 +66,26 @@ class Mahony6:
         an2 = ax * ax + ay * ay + az * az
         if not math.isfinite(an2) or an2 < 1e-8:
             return False
-        inv = 1.0 / math.sqrt(an2)
+        an = math.sqrt(an2)
+        gnorm = math.sqrt(gx * gx + gy * gy + gz * gz)
+
+        if self._bias_auto:
+            if abs(an - 1.0) < self._STILL_ACCEL_G and gnorm < self._STILL_GYRO_RAD_S:
+                if self._still_n < self._STILL_MIN_SAMPLES:
+                    self._still_n += 1
+                else:
+                    for i, g in enumerate((gx, gy, gz)):
+                        self._bias[i] += self._BIAS_ALPHA * (g - self._bias[i])
+                    self._have_bias = True
+            else:
+                self._still_n = 0
+
+        if self._have_bias:
+            gx -= self._bias[0]
+            gy -= self._bias[1]
+            gz -= self._bias[2]
+
+        inv = 1.0 / an
         ax *= inv
         ay *= inv
         az *= inv

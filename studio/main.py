@@ -10,10 +10,12 @@ import numpy as np, cv2
 HERE=Path(__file__).resolve().parent;ROOT=HERE.parent;sys.path.insert(0,str(HERE))
 
 def _load_saved_reference(root, horizontal=False):
-    """R0 saved at the last lock, else the last committed profile's copy.
+    """R0 saved at the last lock, else the last committed profile of the SAME mode.
 
     Each reference mode keeps its own sidecar so a vertical lock never leaks into
     horizontal mode (the two are ~90 deg apart and would be rejected anyway).
+    The profile fallback is mode-checked for the same reason: committing a flat
+    profile must not silently become the vertical start pose, and vice versa.
     """
     name = ("last_horizontal_reference.json" if horizontal
             else "last_up0_reference.json")
@@ -25,9 +27,6 @@ def _load_saved_reference(root, horizontal=False):
                 return R
     except Exception:
         pass
-    if horizontal:
-        # No horizontal profile format exists yet; never fall back to a vertical one.
-        return None
     try:
         active=json.loads((Path(root)/"config"/"pose_mapping_profile_active.json")
                           .read_text(encoding="utf-8"))
@@ -35,6 +34,10 @@ def _load_saved_reference(root, horizontal=False):
         if not prof_path.is_file():
             return None
         prof=json.loads(prof_path.read_text(encoding="utf-8"))
+        # Legacy profiles predate reference_mode and are vertical by definition.
+        prof_mode=prof.get("reference_mode","vertical")
+        if prof_mode != ("horizontal" if horizontal else "vertical"):
+            return None
         R=prof.get("startup_reference",{}).get("R_board_from_fusion")
         if R is None:
             return None
@@ -327,7 +330,11 @@ class Win(QtWidgets.QMainWindow):
         else:
             self.resize(1450, 850)
         self.setMinimumSize(720, 520)
-        self.setWindowTitle("E-Brush Studio · 采集 / 标定 / 数据交接")
+        _mode_zh = {"startup_reference": "竖直 UP0",
+                    "startup_reference_horizontal": "平躺 UP0",
+                    "relative": "相对", "calibration_session": "标定会话"}
+        self.setWindowTitle(
+            f"E-Brush Studio · 采集 / 标定 / 数据交接 · {_mode_zh.get(a.heading_mode, a.heading_mode)}")
 
         cfg = json.loads((ROOT/"config"/"vision_validation.json").read_text(encoding="utf-8"))
         self.cfg = cfg
@@ -561,7 +568,7 @@ class Win(QtWidgets.QMainWindow):
         mode_layout = QtWidgets.QHBoxLayout(mode_row)
         mode_layout.setContentsMargins(0, 0, 0, 0)
         mode_layout.addWidget(QtWidgets.QLabel("连接方式"))
-        self.brush_mode_combo = QtWidgets.QComboBox()
+        self.brush_mode_combo = _help_anchor(QtWidgets.QComboBox(), 'eb.serial')
         self.brush_mode_combo.addItem("C3 · 蓝牙直连", "ble")
         self.brush_mode_combo.addItem("C3 · Wi-Fi 热点（回退）", "wifi")
         self.brush_mode_combo.addItem("S3 · USB 串口（兼容）", "serial")
@@ -979,7 +986,7 @@ class Win(QtWidgets.QMainWindow):
     # ---- Agent commands ----
     def _register_agent_commands(self):
         self.agent.register_command("reset_reference", lambda x: (self.pose.disarm_reference() or {"ok": True, "state": "WAITING_FOR_UP0_CONFIRMATION"}), "撤销参考；须重新确认 UP0")
-        self.agent.register_command("calibration.confirm_up0", lambda a: self.pose_cal.confirm_up0(), "人工确认 R0 朝 +X 并开始采样")
+        self.agent.register_command("calibration.confirm_up0", lambda a: self.pose_cal.confirm_up0(), "人工确认 IMU 引脚排法向朝你右侧并开始采样")
         self.agent.register_command("sam3_health", lambda x: self.sam.health(), "SAM3 /health")
         self.agent.register_command("camera.reconnect", lambda a: self.hp.reconnect_now(), "立即重连相机")
         self.agent.register_parameter("sam3.prompt", lambda: self.sam.prompt, lambda v: (setattr(self.sam, "prompt", str(v)) or self.sam.prompt), "SAM3 text prompt", "string")

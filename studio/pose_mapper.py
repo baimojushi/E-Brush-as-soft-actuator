@@ -359,6 +359,11 @@ class PoseMapper:
         Rf_b=Rf_i@self.A_eff
         shaft_f=Rf_b[:,2]
         tilt=math.degrees(math.acos(np.clip(float(shaft_f[2]),-1,1)))
+        # Horizontal projection of the R0 mark axis in the gravity-aligned frame.
+        # Computed every frame, not only while a reference window is collecting,
+        # so the wizard can validate the flat pose BEFORE arm_reference().
+        mark_h=math.hypot(float(Rf_b[0,0]), float(Rf_b[1,0]))
+        self.mark_horizontal=mark_h
 
         fid=int(f.get("frame_id",-1))
         sample_us=int(f.get("sample_time_us",f.get("mcu_sample_time_us",0)))
@@ -416,8 +421,7 @@ class PoseMapper:
             "reference_mode":("horizontal" if self._horizontal_ref else
                               ("calibration_session"
                                if self.heading_mode=="calibration_session" else "vertical")),
-            "mark_horizontal":(None if self.mark_horizontal is None
-                               else float(self.mark_horizontal)),
+            "mark_horizontal":float(mark_h),
             "tilt_from_vertical_deg":tilt,
             "pose_quality":quality,"frame_gap":frame_gap,"host_dt_ms":dt_ms,
             "stale":stale,"device_reboot_detected":reboot,
