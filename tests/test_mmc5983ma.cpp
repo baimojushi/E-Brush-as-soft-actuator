@@ -67,18 +67,20 @@ int main() {
   assert(m.readSample(sample,fresh) && fresh);
   assert(sample.x_raw == -32768 && sample.y_raw == 32767 && sample.z_raw == 0);
 
-  // SET/RESET pairing: offset = (SET - RESET) / 2.
-  assert(Mmc5983ma::offsetFromPair(1000, 200) == 400);
-  assert(Mmc5983ma::offsetFromPair(200, 1000) == -400);
-  assert(Mmc5983ma::offsetFromPair(500, 500) == 0);
+  // SET/RESET pairing: the additive offset is the MEAN of the two polarities.
+  assert(Mmc5983ma::offsetFromPair(1000, 200) == 600);
+  assert(Mmc5983ma::offsetFromPair(200, 1000) == 600);
+  assert(Mmc5983ma::offsetFromPair(500, 500) == 500);
+  // A pure external field flips sign between polarities and cancels out.
+  assert(Mmc5983ma::offsetFromPair(1000, -1000) == 0);
 
   // A bus error during the manual sequence must fail closed and still leave
-  // the sensor back in continuous mode.
+  // the sensor in manual mode (no continuous restore on the bring-up path).
   wire.fail_next_read = true;
   Mmc5983ma::Offset off{};
-  assert(!m.measureSetReset(off));
+  assert(!m.measureSetReset(off, /*restoreContinuous=*/false));
   assert(!off.valid);
-  assert(wire.regs[0x0B] == 0xBE);   // continuous mode restored
+  assert(wire.regs[0x0B] == 0x00);   // CMM left stopped
 
   std::puts("OK: MMC ID, config, 18-to-16 signed conversion, W1C, fresh, I2C errors, SET/RESET pairing");
 }

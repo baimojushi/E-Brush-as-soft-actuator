@@ -10,16 +10,21 @@ constexpr uint8_t REG_PRODUCT_ID = 0x2F;
 constexpr uint8_t PRODUCT_ID = 0x30;
 constexpr uint8_t STATUS_MAG_DONE = 0x01;
 
-// Internal Control 0 (0x09) bits. Named so a datasheet discrepancy is a
-// one-line change rather than a hunt through magic numbers.
-constexpr uint8_t CTRL0_INT_DONE_EN = 0x80;
-constexpr uint8_t CTRL0_TM_M = 0x40;
-constexpr uint8_t CTRL0_TM_T = 0x20;
-constexpr uint8_t CTRL0_SET = 0x10;
-constexpr uint8_t CTRL0_RESET = 0x08;
-constexpr uint8_t CTRL0_AUTO_SR_EN = 0x04;
+// Internal Control 0 (0x09) bits — datasheet Rev A P14.
+// The control registers are WRITE-ONLY; reading them back is meaningless.
+constexpr uint8_t CTRL0_TM_M = 0x01;      // trigger one measurement
+constexpr uint8_t CTRL0_TM_T = 0x02;      // temperature measurement
+constexpr uint8_t CTRL0_INT = 0x04;       // INT_meas_done_en
+constexpr uint8_t CTRL0_SET = 0x08;       // SET coil pulse
+constexpr uint8_t CTRL0_RESET = 0x10;     // RESET coil pulse
+constexpr uint8_t CTRL0_AUTO_SR = 0x20;   // periodic SET/RESET
+constexpr uint8_t CTRL0_OTP = 0x40;       // OTP reload
+constexpr uint8_t CTRL0_OFF = 0x00;
 
-// Internal Control 2 (0x0B): Cmm_en=1, En_prd_set=1, PRD_SET=011, CM_Freq=110.
+// Internal Control 1 (0x0A) — BW=01, all axes enabled.
+constexpr uint8_t CTRL1_BW_200HZ = 0x01;
+
+// Internal Control 2 (0x0B): CMM + EN_PRD + PRD_SET=011 + FREQ=110.
 constexpr uint8_t CTRL2_CONTINUOUS = 0xBE;
 constexpr uint8_t CTRL2_STOP = 0x00;
 }
@@ -100,68 +105,81 @@ bool Mmc5983ma::readSample(Sample& out, bool& fresh) {
   return true;
 }
 
-bool Mmc5983ma::readLink16(int32_t& x, int32_t& y, int32_t& z) {
-  // A manual SET/RESET pulse starts one conversion; at BW=01 it takes ~4 ms,
-  // so poll the done bit instead of assuming a fixed delay was enough.
+// Trigger ONE fresh measurement and read it back.
+//
+// SET (CTRL0=0x08) and RESET (CTRL0=0x10) only flip the AMR bridge polarity;
+// they do NOT start a conversion. A separate TM_M (CTRL0=0x01) is required.
+// The control registers are write-only, and on this part STATUS bit0 is NOT
+// write-1-to-clear: reading the data registers is what clears DONE (measured
+// 2026-12-05 — writing 0x01/0x10/0x11 to STATUS leaves it at 0x11, while a
+// DATA read drops it to 0x10).
+bool Mmc5983ma::measureOnce(int32_t& x, int32_t& y, int32_t& z) {
+  uint8_t bytes[7] = {};
+
+  // Drain any stale DONE by reading the data registers.
+  if (!readBytes(REG_DATA, bytes, sizeof(bytes))) { fail_code_ = 15; return false; }
+
+  if (!writeReg(REG_CTRL0, CTRL0_TM_M)) { fail_code_ = 13; return false; }
+
   uint8_t status = 0;
   bool done = false;
-  for (int i = 0; i < 10; ++i) {
-    if (!readReg(REG_STATUS, status)) return false;
+  for (int i = 0; i < 150; ++i) {  // up to ~30 ms at 200 us
+    if (!readReg(REG_STATUS, status)) { fail_code_ = 11; return false; }
     if (status & STATUS_MAG_DONE) { done = true; break; }
-    delay(2);
+    delayMicroseconds(200);
   }
-  if (!done) return false;
-  uint8_t bytes[7] = {};
-  if (!readBytes(REG_DATA, bytes, sizeof(bytes))) return false;
-  // STATUS is write-1-to-clear; without this the next read looks fresh too.
-  if (!writeReg(REG_STATUS, STATUS_MAG_DONE)) return false;
+  if (!done) { fail_code_ = 14; return false; }
+
+  // Reading the data also clears DONE for the next cycle.
+  if (!readBytes(REG_DATA, bytes, sizeof(bytes))) { fail_code_ = 15; return false; }
   x = HallUnits::mmc18ToLink16(unpack18(bytes, 0));
   y = HallUnits::mmc18ToLink16(unpack18(bytes, 1));
   z = HallUnits::mmc18ToLink16(unpack18(bytes, 2));
   return true;
 }
 
-bool Mmc5983ma::measureSetReset(Offset& out) {
+bool Mmc5983ma::measureSetReset(Offset& out, bool restoreContinuous) {
   out = Offset{};
   offset_ = Offset{};
-  if (!wire_) return false;
+  fail_code_ = 0;
+  if (!wire_) { fail_code_ = 1; return false; }
 
-  // Manual SET/RESET must not race the periodic coil pulse, so leave
-  // continuous mode first and restore it on every exit path.
-  const bool was_continuous = true;  // begin() always leaves Cmm_en=1
-  (void)was_continuous;
-  if (!writeReg(REG_CTRL2, CTRL2_STOP)) return false;
-  delay(10);  // let the last continuous conversion finish before manual pulses
+  // Manual SET/RESET must not race the periodic coil pulse.
+  if (!writeReg(REG_CTRL2, CTRL2_STOP)) { fail_code_ = 1; return false; }
+  delay(20);  // let the in-flight conversion finish
+
+  // Disable AUTO_SR / OTP re-read so only our explicit pulses drive the coil.
+  if (!writeReg(REG_CTRL0, CTRL0_OFF)) { fail_code_ = 2; return false; }
+  // BW=01, all three axes enabled.
+  if (!writeReg(REG_CTRL1, CTRL1_BW_200HZ)) { fail_code_ = 3; return false; }
+  delay(2);
 
   int32_t sx = 0, sy = 0, sz = 0, rx = 0, ry = 0, rz = 0;
   bool ok = true;
 
+  // SET polarity, then a fresh measurement.
   if (!writeReg(REG_CTRL0, CTRL0_SET)) {
-    ok = false;
+    fail_code_ = 4; ok = false;
   } else {
-    int32_t ax = 0, ay = 0, az = 0;
-    if (!readLink16(ax, ay, az)) {
-      ok = false;
-    } else {
-      sx = ax; sy = ay; sz = az;
-    }
+    delay(2);
+    ok = measureOnce(sx, sy, sz);
+    if (!ok && fail_code_ == 0) fail_code_ = 5;
   }
 
+  // RESET polarity, then a fresh measurement.
   if (ok) {
     if (!writeReg(REG_CTRL0, CTRL0_RESET)) {
-      ok = false;
+      fail_code_ = 6; ok = false;
     } else {
-      int32_t ax = 0, ay = 0, az = 0;
-      if (!readLink16(ax, ay, az)) {
-        ok = false;
-      } else {
-        rx = ax; ry = ay; rz = az;
-      }
+      delay(2);
+      ok = measureOnce(rx, ry, rz);
+      if (!ok && fail_code_ == 0) fail_code_ = 7;
     }
   }
 
-  // Always hand the sensor back in its working continuous configuration.
-  (void)writeReg(REG_CTRL2, CTRL2_CONTINUOUS);
+  // Always leave the bridge in SET polarity, even on failure.
+  (void)writeReg(REG_CTRL0, CTRL0_SET);
+  if (restoreContinuous) (void)writeReg(REG_CTRL2, CTRL2_CONTINUOUS);
 
   if (!ok) return false;
 
