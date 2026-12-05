@@ -101,9 +101,16 @@ bool Mmc5983ma::readSample(Sample& out, bool& fresh) {
 }
 
 bool Mmc5983ma::readLink16(int32_t& x, int32_t& y, int32_t& z) {
+  // A manual SET/RESET pulse starts one conversion; at BW=01 it takes ~4 ms,
+  // so poll the done bit instead of assuming a fixed delay was enough.
   uint8_t status = 0;
-  if (!readReg(REG_STATUS, status)) return false;
-  if (!(status & STATUS_MAG_DONE)) return false;
+  bool done = false;
+  for (int i = 0; i < 10; ++i) {
+    if (!readReg(REG_STATUS, status)) return false;
+    if (status & STATUS_MAG_DONE) { done = true; break; }
+    delay(2);
+  }
+  if (!done) return false;
   uint8_t bytes[7] = {};
   if (!readBytes(REG_DATA, bytes, sizeof(bytes))) return false;
   // STATUS is write-1-to-clear; without this the next read looks fresh too.
@@ -124,7 +131,7 @@ bool Mmc5983ma::measureSetReset(Offset& out) {
   const bool was_continuous = true;  // begin() always leaves Cmm_en=1
   (void)was_continuous;
   if (!writeReg(REG_CTRL2, CTRL2_STOP)) return false;
-  delay(5);
+  delay(10);  // let the last continuous conversion finish before manual pulses
 
   int32_t sx = 0, sy = 0, sz = 0, rx = 0, ry = 0, rz = 0;
   bool ok = true;
@@ -132,7 +139,6 @@ bool Mmc5983ma::measureSetReset(Offset& out) {
   if (!writeReg(REG_CTRL0, CTRL0_SET)) {
     ok = false;
   } else {
-    delay(3);  // coil settling + one conversion
     int32_t ax = 0, ay = 0, az = 0;
     if (!readLink16(ax, ay, az)) {
       ok = false;
@@ -145,7 +151,6 @@ bool Mmc5983ma::measureSetReset(Offset& out) {
     if (!writeReg(REG_CTRL0, CTRL0_RESET)) {
       ok = false;
     } else {
-      delay(3);
       int32_t ax = 0, ay = 0, az = 0;
       if (!readLink16(ax, ay, az)) {
         ok = false;
