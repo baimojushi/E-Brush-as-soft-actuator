@@ -16,9 +16,15 @@ if not exist "%PY%" (
 if not exist "runtime" mkdir "runtime"
 set "LOG=%~dp0runtime\studio_console.log"
 
-rem --camera-backend none: HP60C unusable (-82); avoids blocking startup.
+rem Agent port: default 8765 (RC Studio expects it). Override when another
+rem local service already owns 8765, e.g.  set EBRUSH_AGENT_PORT=8766
+set "AGENT_PORT=%EBRUSH_AGENT_PORT%"
+if "%AGENT_PORT%"=="" set "AGENT_PORT=8765"
+
+rem --camera-backend none: HP60C -82; avoids blocking startup.
 rem --brush-transport ble: C3 direct BLE is the production path.
-"%PY%" -u main.py --camera-backend none --brush-transport ble 1>>"%LOG%" 2>&1
+"%PY%" -u main.py --camera-backend none --brush-transport ble ^
+    --agent-port %AGENT_PORT% 1>>"%LOG%" 2>&1
 
 if errorlevel 1 (
     echo.
