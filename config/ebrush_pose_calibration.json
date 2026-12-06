@@ -97,7 +97,24 @@
     ],
     "shaft_fit_excluded_label": "XN45_R0",
     "shaft_fit_rms_deg_excluding_XN45_R0": 5.02147837,
-    "note": "shaft direction is strongly constrained; brush +X roll zero uses the UP_R0 IMU pin-header normal reference"
+    "note": "shaft direction is strongly constrained; brush +X roll zero uses the UP_R0 IMU pin-header normal reference",
+    "R_imu_mount_correction": [
+      [
+        0.999748,
+        0.019637,
+        -0.010887
+      ],
+      [
+        -0.018678,
+        0.996446,
+        0.082142
+      ],
+      [
+        0.012461,
+        -0.081918,
+        0.996561
+      ]
+    ]
   },
   "horizontal_reference": {
     "tilt_from_vertical_target_deg": 90.0,
