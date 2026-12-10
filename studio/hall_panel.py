@@ -121,7 +121,7 @@ class HallPanel(QtWidgets.QWidget):
         # Legacy diagnostics remain available; acquisition is unchanged.
         self.preview=HallDirectionFieldWidget()
         self.raw_preview=FluxPreview()
-        self.tabs=QtWidgets.QTabWidget()
+        self.tabs=_help_anchor(QtWidgets.QTabWidget(), 'eb.view.hall')
         self.tabs.addTab(self.preview, "三轴线束干涉")
         self.tabs.addTab(self.raw_preview, "原始三轴诊断")
         self.form=QtWidgets.QFormLayout()

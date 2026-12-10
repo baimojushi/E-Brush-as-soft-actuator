@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import math
+import os
 import time
 from pathlib import Path
 
@@ -66,6 +67,9 @@ class PoseCalibrationSession:
         self._up0_confirmed = False
         self._last_up0_pose = None
         self._last_up0_pose_at = None
+        # Max allowed angle between measured gravity and the ideal direction
+        # for the target pose. Tunable; 3 deg is tighter than the 10 deg tilt gate.
+        self.gravity_max_deg = float(os.environ.get("EBRUSH_GRAVITY_GATE_DEG", "3.0"))
 
     @property
     def _flat(self):
@@ -172,6 +176,16 @@ class PoseCalibrationSession:
                 raise RuntimeError(
                     f"笔杆未竖直：当前倾角 {tilt:.1f}°，允许 ≤ {self.pose.ref_vertical_max:.1f}°"
                 )
+        # Gravity gate: compare the measured gravity DIRECTION against the ideal
+        # one for this pose. Unlike the scalar tilt this also constrains the
+        # mark's elevation, so a "looks flat" pose cannot pass by eyeballing.
+        gerr = p.get("gravity_error_deg")
+        gmax = float(getattr(self, "gravity_max_deg", 3.0))
+        if gerr is not None and math.isfinite(float(gerr)):
+            if float(gerr) > gmax:
+                raise RuntimeError(
+                    f"重力方向偏差 {float(gerr):.1f}° > {gmax:.1f}°："
+                    f"笔没有摆到目标姿态，请调整后重试")
         if not bool(p.get("imu_data_valid", False)):
             raise RuntimeError("缺少有效加速度、陀螺仪或四元数数据")
         self._up0_confirmed = True

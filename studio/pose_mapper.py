@@ -406,6 +406,14 @@ class PoseMapper:
         # so the wizard can validate the flat pose BEFORE arm_reference().
         mark_h=math.hypot(float(Rf_b[0,0]), float(Rf_b[1,0]))
         self.mark_horizontal=mark_h
+        # Ideal gravity reading for the target pose. Gravity is a 3-D direction,
+# so comparing the measured unit vector against it constrains BOTH tilt and the
+        # mark's elevation - far tighter than the scalar tilt alone. The residual
+        # yaw (mark toward +X vs -X) is the only part a human must resolve.
+        up_ideal=self.A_eff[:,1] if self._horizontal_ref else self.A_eff[:,2]
+        au=a/max(an,1e-9)
+        grav_err=math.degrees(math.acos(np.clip(abs(float(au@up_ideal)),-1.0,1.0)))
+        self.gravity_error_deg=grav_err
 
         fid=int(f.get("frame_id",-1))
         sample_us=int(f.get("sample_time_us",f.get("mcu_sample_time_us",0)))
@@ -458,6 +466,7 @@ class PoseMapper:
             "accel_cal_x":float(a[0]),"accel_cal_y":float(a[1]),"accel_cal_z":float(a[2]),
             "accel_norm_m_s2":an,"accel_gravity_error_m_s2":aerr,
             "gyro_norm_rad_s":gn,"up0_tilt_deg":tilt,
+            "gravity_error_deg":float(grav_err),
             "up0_vertical_valid":bool(tilt<=self.ref_vertical_max),
             "horizon_valid":bool(abs(tilt-self.ref_tilt_target)<=self.ref_tilt_tolerance),
             "reference_mode":("horizontal" if self._horizontal_ref else
