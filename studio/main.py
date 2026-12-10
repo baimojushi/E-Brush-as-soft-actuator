@@ -302,34 +302,86 @@ class ColormapControlPanel(QtWidgets.QWidget):
             "far_mm": float(self.spn_far.value()),
         }
 
+class _StatusRelay:
+    """statusBar() stand-in when hosted: messages go to the workbench status line."""
+    def __init__(self, sink):
+        self._sink = sink
+
+    def showMessage(self, text, timeout=0):
+        self._sink(text, timeout)
+
+    def clearMessage(self):
+        self._sink("", 0)
+
+
+class _PanelDock(QtCore.QObject):
+    """The old dock calls (show / isVisible / setVisible) mapped onto 收纳栏 sections."""
+    visibilityChanged = QtCore.Signal(bool)
+
+    def __init__(self, panel, keys):
+        super().__init__(panel)
+        self._panel, self._keys = panel, tuple(keys)
+
+    def show(self):
+        for key in reversed(self._keys):
+            self._panel.reveal(key)
+
+    def isVisible(self):
+        return not self._panel.is_collapsed()
+
+    def setVisible(self, value):
+        if value:
+            self.show()
+        else:
+            self._panel.set_collapsed(True)
+
+    def setFloating(self, _value):
+        pass
+
+
 class Win(QtWidgets.QMainWindow):
     rcProbeReady = QtCore.Signal(dict)
 
-    def __init__(self, a):
+    def __init__(self, a, embed=None):
         super().__init__()
+        # embed: hosting by the workbench (see workbench_module.py). None keeps the
+        # standalone window exactly as before.
+        self._embed = dict(embed) if embed else None
         self._settings = QtCore.QSettings("E-Brush", "Studio")
-        # The theme opens in its night palette; a separate key keeps an old
-        # Material "light" preference from overriding the new default.
-        self._theme_mode = self._settings.value("ui/crane_theme", "dark")
-        if self._theme_mode not in PALETTES:
-            self._theme_mode = "dark"
-        apply_theme(QtWidgets.QApplication.instance(), self._theme_mode)
+        if self._embed:
+            self.setWindowFlags(QtCore.Qt.Widget)
+            self.setObjectName("ebrush_workbench")
+            mode = self._embed.get("theme", "dark")
+            self._theme_mode = mode if mode in PALETTES else "dark"
+        else:
+            # The theme opens in its night palette; a separate key keeps an old
+            # Material "light" preference from overriding the new default.
+            self._theme_mode = self._settings.value("ui/crane_theme", "dark")
+            if self._theme_mode not in PALETTES:
+                self._theme_mode = "dark"
+            apply_theme(QtWidgets.QApplication.instance(), self._theme_mode)
         self._motion = journey_motion.state()
         self._motion.set_mode(self._theme_mode)
-        self._motion.set_enabled(str(self._settings.value("ui/motion", "true")).lower() != "false")
+        if self._embed:
+            self._motion.set_enabled(bool(self._embed.get("motion", True)))
+        else:
+            self._motion.set_enabled(str(self._settings.value("ui/motion", "true")).lower() != "false")
         self._backdrop = journey_motion.JourneyBackdrop()
-        self._splash_played = False
+        self._splash_played = bool(self._embed)      # the workbench plays its own opening
         journey_motion.ClickBloom.install(QtWidgets.QApplication.instance())
         self._style_plots()
         self.rcProbeReady.connect(self._on_rc_probe_ready)
         screen = QtWidgets.QApplication.primaryScreen()
-        if screen is not None:
+        if self._embed:
+            pass                                       # the workbench window owns size and position
+        elif screen is not None:
             available = screen.availableGeometry()
             self.resize(min(1580, max(720, int(available.width() * 0.94))),
                         min(960, max(550, int(available.height() * 0.90))))
         else:
             self.resize(1450, 850)
-        self.setMinimumSize(720, 520)
+        if not self._embed:
+            self.setMinimumSize(720, 520)
         _mode_zh = {"startup_reference": "竖直 UP0",
                     "startup_reference_horizontal": "平躺 UP0",
                     "relative": "相对", "calibration_session": "标定会话"}
@@ -461,76 +513,88 @@ class Win(QtWidgets.QMainWindow):
         self.journey = JourneyDirector(
             minimum_frames=getattr(getattr(self.agent, "session", None), "minimum_frames", 150))
         self._last_journey_update = -1.0
-        self.header = journey_motion.JourneyHeader()
-        top = QtWidgets.QHBoxLayout(self.header)
-        top.setContentsMargins(20, 9, 16, 9)
-        top.setSpacing(10)
-        brand_block = QtWidgets.QWidget()
-        branding = QtWidgets.QVBoxLayout(brand_block)
-        branding.setContentsMargins(0, 0, 0, 0)
-        branding.setSpacing(3)
-        branding.addStretch(1)
-        brand = QtWidgets.QLabel("E·BRUSH STUDIO")
-        brand.setObjectName("studio_brand")
-        branding.addWidget(brand)
-        subtitle = QtWidgets.QLabel("笔势感知与标定工作台")
-        subtitle.setObjectName("studio_subtitle")
-        branding.addWidget(subtitle)
-        branding.addStretch(1)
-        top.addWidget(brand_block)
-        top.addStretch(1)
-        # Controls are stacked (chapter lamp above the buttons) so the gap where
-        # the goat and the marten walk stays wide even with both side docks open.
-        controls = QtWidgets.QWidget()
-        controls_col = QtWidgets.QVBoxLayout(controls)
-        controls_col.setContentsMargins(0, 0, 0, 0)
-        controls_col.setSpacing(4)
-        buttons_row = QtWidgets.QHBoxLayout()
-        buttons_row.setContentsMargins(0, 0, 0, 0)
-        buttons_row.setSpacing(8)
-        self.link_lamp = journey_motion.SealLamp("毛笔 · 检测中")
-        self.link_lamp.setToolTip("采集旅程的当前章节。数据流动或需关注时圆点呼吸；详细判断以“采集质量”面板为准")
-        controls_col.addWidget(self.link_lamp, 0, QtCore.Qt.AlignRight)
-        self.motion_button = _help_anchor(QtWidgets.QToolButton(), 'ui.motion')
-        self.motion_button.setCheckable(True)
-        self.motion_button.setChecked(self._motion.enabled)
-        self.motion_button.setEnabled(not self._motion.env_locked)
-        self.motion_button.toggled.connect(self._toggle_motion)
-        self._update_motion_button()
-        buttons_row.addWidget(self.motion_button)
-        self.theme_button = _help_anchor(QtWidgets.QToolButton(), 'ui.theme')
-        self.theme_button.clicked.connect(self._toggle_theme)
-        self._update_theme_button()
-        buttons_row.addWidget(self.theme_button)
-        self.learning_button = _help_anchor(QtWidgets.QPushButton("帮助 · 新手入门"), "ui.help")
-        self.learning_button.clicked.connect(lambda: self.learning.open_center(courses=True))
-        buttons_row.addWidget(self.learning_button)
-        controls_col.addLayout(buttons_row)
-        top.addWidget(controls)
-        main_layout.addWidget(self.header)
+        if self._embed:
+            # Hosted: this header is the workbench top bar and the lamp sits among
+            # its indicators; theme, motion and help buttons belong to the workbench.
+            self.header = self._embed["header"]
+            self.link_lamp = self._embed["lamp"]
+            self.link_lamp.setToolTip("采集旅程的当前章节。数据流动或需关注时圆点呼吸；详细判断以“采集质量”面板为准")
+        else:
+            self.header = journey_motion.JourneyHeader()
+            top = QtWidgets.QHBoxLayout(self.header)
+            top.setContentsMargins(20, 9, 16, 9)
+            top.setSpacing(10)
+            brand_block = QtWidgets.QWidget()
+            branding = QtWidgets.QVBoxLayout(brand_block)
+            branding.setContentsMargins(0, 0, 0, 0)
+            branding.setSpacing(3)
+            branding.addStretch(1)
+            brand = QtWidgets.QLabel("E·BRUSH STUDIO")
+            brand.setObjectName("studio_brand")
+            branding.addWidget(brand)
+            subtitle = QtWidgets.QLabel("笔势感知与标定工作台")
+            subtitle.setObjectName("studio_subtitle")
+            branding.addWidget(subtitle)
+            branding.addStretch(1)
+            top.addWidget(brand_block)
+            top.addStretch(1)
+            # Controls are stacked (chapter lamp above the buttons) so the gap where
+            # the goat and the marten walk stays wide even with both side docks open.
+            controls = QtWidgets.QWidget()
+            controls_col = QtWidgets.QVBoxLayout(controls)
+            controls_col.setContentsMargins(0, 0, 0, 0)
+            controls_col.setSpacing(4)
+            buttons_row = QtWidgets.QHBoxLayout()
+            buttons_row.setContentsMargins(0, 0, 0, 0)
+            buttons_row.setSpacing(8)
+            self.link_lamp = journey_motion.SealLamp("毛笔 · 检测中")
+            self.link_lamp.setToolTip("采集旅程的当前章节。数据流动或需关注时圆点呼吸；详细判断以“采集质量”面板为准")
+            controls_col.addWidget(self.link_lamp, 0, QtCore.Qt.AlignRight)
+            self.motion_button = _help_anchor(QtWidgets.QToolButton(), 'ui.motion')
+            self.motion_button.setCheckable(True)
+            self.motion_button.setChecked(self._motion.enabled)
+            self.motion_button.setEnabled(not self._motion.env_locked)
+            self.motion_button.toggled.connect(self._toggle_motion)
+            self._update_motion_button()
+            buttons_row.addWidget(self.motion_button)
+            self.theme_button = _help_anchor(QtWidgets.QToolButton(), 'ui.theme')
+            self.theme_button.clicked.connect(self._toggle_theme)
+            self._update_theme_button()
+            buttons_row.addWidget(self.theme_button)
+            self.learning_button = _help_anchor(QtWidgets.QPushButton("帮助 · 新手入门"), "ui.help")
+            self.learning_button.clicked.connect(lambda: self.learning.open_center(courses=True))
+            buttons_row.addWidget(self.learning_button)
+            controls_col.addLayout(buttons_row)
+            top.addWidget(controls)
+            main_layout.addWidget(self.header)
 
         self.navigation = SectionNavigation()
         self.navigation.sectionChanged.connect(self._select_section)
-        main_layout.addWidget(self.navigation)
 
         # A width-aware workspace replaces the old fixed three-column grid.
         # Persistent views keep their camera, OpenGL and calibration state.
-        self.workspace = ResponsiveWorkspace(self._views)
+        self.workspace = ResponsiveWorkspace(self._views, compact=bool(self._embed),
+                                             icon=(self._embed or {}).get("icon"))
         self.workspace.sidebarToggleRequested.connect(self._toggle_sidebars)
         self.workspace.resetLayoutRequested.connect(self._reset_ui_layout)
-        main_layout.addWidget(self.workspace, 1)
+        if self._embed:
+            # Hosted page: 收纳栏 on the left, one slim toolbar (section tabs +
+            # layout icons + views menu) above the views.
+            self.side_panel = self._embed["panel"]
+            main_layout.setContentsMargins(0, 0, 0, 0)
+            self.workspace.add_leading(self.navigation)
+            body = QtWidgets.QHBoxLayout()
+            body.setContentsMargins(0, 0, 0, 0)
+            body.setSpacing(10)
+            body.addWidget(self.side_panel)
+            body.addWidget(self.workspace, 1)
+            main_layout.addLayout(body, 1)
+        else:
+            self.side_panel = None
+            main_layout.addWidget(self.navigation)
+            main_layout.addWidget(self.workspace, 1)
 
-        # ---- Docks ----
-        # Right dock: Runtime + Colormap
-        d = _help_anchor(QtWidgets.QDockWidget("Runtime / 色彩控制", self), 'eb.runtime')
-        d.setObjectName("dock_runtime_colormap")
-        d.setMinimumWidth(245)
-        self._runtime_dock = d
-        w = QtWidgets.QWidget()
-        f = QtWidgets.QVBoxLayout(w)
-        f.setSpacing(8)
-
-        # Runtime status
+        # ---- Side controls: two docks when standalone, 收纳栏 sections when hosted ----
         self.prompt = _help_anchor(QtWidgets.QLineEdit(self.sam.prompt), 'eb.sam.prompt')
         self.prompt.editingFinished.connect(lambda: setattr(self.sam, "prompt", self.prompt.text().strip()))
         self.clip_frames = _help_anchor(QtWidgets.QSpinBox(), 'eb.sam.frames'); self.clip_frames.setRange(5, 120); self.clip_frames.setValue(self.sam.clip_frames)
@@ -547,15 +611,17 @@ class Win(QtWidgets.QMainWindow):
         h = _help_anchor(QtWidgets.QPushButton("检查 SAM3"), 'eb.sam.health')
         h.clicked.connect(self.check_health)
 
-        f.addWidget(QtWidgets.QLabel("SAM3 Prompt")); f.addWidget(self.prompt)
-        f.addWidget(QtWidgets.QLabel("Clip Frames")); f.addWidget(self.clip_frames)
-        f.addWidget(QtWidgets.QLabel("Clip FPS")); f.addWidget(self.clip_fps)
-        f.addWidget(h); f.addWidget(b); f.addWidget(self.status)
+        sam_box = QtWidgets.QWidget()
+        sf = QtWidgets.QVBoxLayout(sam_box)
+        sf.setContentsMargins(0, 0, 0, 0)
+        sf.setSpacing(8)
+        sf.addWidget(QtWidgets.QLabel("SAM3 Prompt")); sf.addWidget(self.prompt)
+        sf.addWidget(QtWidgets.QLabel("Clip Frames")); sf.addWidget(self.clip_frames)
+        sf.addWidget(QtWidgets.QLabel("Clip FPS")); sf.addWidget(self.clip_fps)
+        sf.addWidget(h)
 
         # Colormap control panel
         self.colormap_panel = ColormapControlPanel(self._on_colormap_change)
-        f.addWidget(QtWidgets.QLabel("—— 深度图色彩映射 ——"))
-        f.addWidget(self.colormap_panel)
 
         # Choose between default C3 BLE direct link and legacy S3 USB.
         self.brush_panel = _help_anchor(QtWidgets.QGroupBox("毛笔连接 / 重连"), 'eb.serial')
@@ -608,23 +674,9 @@ class Win(QtWidgets.QMainWindow):
         rh.addWidget(self.chk_auto_reconnect)
         bl.addWidget(row)
 
-        f.addWidget(self.brush_panel)
-
-        f.addStretch(1)
-        runtime_scroll = QtWidgets.QScrollArea()
-        runtime_scroll.setWidgetResizable(True)
-        runtime_scroll.setFrameShape(QtWidgets.QFrame.NoFrame)
-        runtime_scroll.setWidget(w)
-        d.setWidget(runtime_scroll)
-        self.addDockWidget(QtCore.Qt.RightDockWidgetArea, d)
-
-        # Left dock: a compact, scrollable mapping editor. The previous
-        # QFormLayout placed three large spinboxes beside a long label and
-        # forced this dock to steal half of the central viewport.
-        md = _help_anchor(QtWidgets.QDockWidget("映射快捷调试", self), 'eb.mapping')
-        md.setObjectName("dock_mapper_debug")
-        md.setMinimumWidth(245)
-        self._mapper_dock = md
+        # Mapping editor: a compact, scrollable grid. The previous QFormLayout
+        # placed three large spinboxes beside a long label and forced the dock
+        # to steal half of the central viewport.
         mw = QtWidgets.QWidget()
         mf = QtWidgets.QVBoxLayout(mw)
         mf.setContentsMargins(8, 8, 8, 8)
@@ -667,15 +719,65 @@ class Win(QtWidgets.QMainWindow):
         brs.clicked.connect(self._reset_mapping)
         for btn in (bs, bl, brs):
             mf.addWidget(btn)
-        mf.addStretch(1)
-        mapper_scroll = QtWidgets.QScrollArea()
-        mapper_scroll.setWidgetResizable(True)
-        mapper_scroll.setFrameShape(QtWidgets.QFrame.NoFrame)
-        mapper_scroll.setWidget(mw)
-        md.setWidget(mapper_scroll)
-        self.addDockWidget(QtCore.Qt.LeftDockWidgetArea, md)
-        d.visibilityChanged.connect(self._sync_sidebars_button)
-        md.visibilityChanged.connect(self._sync_sidebars_button)
+
+        if self._embed:
+            panel = self.side_panel
+            mf.setContentsMargins(0, 0, 0, 0)
+            self.colormap_panel.layout().setContentsMargins(0, 0, 0, 0)
+            self.brush_panel.setTitle("")
+            self.brush_panel.setFlat(True)
+            self.brush_panel.setStyleSheet("")
+            self.brush_panel.layout().setContentsMargins(0, 0, 0, 0)
+            runtime_box = QtWidgets.QWidget()
+            rf = QtWidgets.QVBoxLayout(runtime_box)
+            rf.setContentsMargins(0, 0, 0, 0)
+            rf.setSpacing(8)
+            rf.addWidget(b)
+            rf.addWidget(self.status)
+            self.brush_section = panel.add_section("brush", "毛笔连接", "bluetooth", self.brush_panel, expanded=True)
+            panel.add_section("sam3", "SAM3 分割", "mask", sam_box, expanded=False)
+            panel.add_section("depth", "深度色彩", "layers", self.colormap_panel, expanded=False)
+            panel.add_section("mapping", "映射快捷调试", "axes", mw, expanded=False)
+            panel.add_section("runtime", "运行状态", "terminal", runtime_box, expanded=False)
+            self._runtime_dock = _PanelDock(panel, ("brush", "sam3", "depth", "runtime"))
+            self._mapper_dock = _PanelDock(panel, ("mapping",))
+            panel.collapsedChanged.connect(self._sync_sidebars_button)
+        else:
+            self.brush_section = None
+            # Right dock: Runtime + Colormap
+            d = _help_anchor(QtWidgets.QDockWidget("Runtime / 色彩控制", self), 'eb.runtime')
+            d.setObjectName("dock_runtime_colormap")
+            d.setMinimumWidth(245)
+            self._runtime_dock = d
+            w = QtWidgets.QWidget()
+            f = QtWidgets.QVBoxLayout(w)
+            f.setSpacing(8)
+            f.addWidget(sam_box); f.addWidget(b); f.addWidget(self.status)
+            f.addWidget(QtWidgets.QLabel("—— 深度图色彩映射 ——"))
+            f.addWidget(self.colormap_panel)
+            f.addWidget(self.brush_panel)
+            f.addStretch(1)
+            runtime_scroll = QtWidgets.QScrollArea()
+            runtime_scroll.setWidgetResizable(True)
+            runtime_scroll.setFrameShape(QtWidgets.QFrame.NoFrame)
+            runtime_scroll.setWidget(w)
+            d.setWidget(runtime_scroll)
+            self.addDockWidget(QtCore.Qt.RightDockWidgetArea, d)
+
+            # Left dock: the mapping editor.
+            md = _help_anchor(QtWidgets.QDockWidget("映射快捷调试", self), 'eb.mapping')
+            md.setObjectName("dock_mapper_debug")
+            md.setMinimumWidth(245)
+            self._mapper_dock = md
+            mf.addStretch(1)
+            mapper_scroll = QtWidgets.QScrollArea()
+            mapper_scroll.setWidgetResizable(True)
+            mapper_scroll.setFrameShape(QtWidgets.QFrame.NoFrame)
+            mapper_scroll.setWidget(mw)
+            md.setWidget(mapper_scroll)
+            self.addDockWidget(QtCore.Qt.LeftDockWidgetArea, md)
+            d.visibilityChanged.connect(self._sync_sidebars_button)
+            md.visibilityChanged.connect(self._sync_sidebars_button)
 
         # Calibration panels connections
         self.calui.startRequested.connect(lambda: self._cal_ui_call(self.pose_cal.start))
@@ -698,12 +800,13 @@ class Win(QtWidgets.QMainWindow):
 
         # Restore the last chosen layout and dock positions after the docks
         # have been registered with stable object names.
-        saved_geometry = self._settings.value("ui/geometry")
-        saved_docks = self._settings.value("ui/docks")
-        if saved_geometry is not None:
-            self.restoreGeometry(saved_geometry)
-        if saved_docks is not None:
-            self.restoreState(saved_docks)
+        if not self._embed:
+            saved_geometry = self._settings.value("ui/geometry")
+            saved_docks = self._settings.value("ui/docks")
+            if saved_geometry is not None:
+                self.restoreGeometry(saved_geometry)
+            if saved_docks is not None:
+                self.restoreState(saved_docks)
         saved_mode = self._settings.value("ui/layout_mode", "auto")
         if saved_mode not in ("auto", "two", "one", "tabs"):
             saved_mode = "auto"
@@ -734,6 +837,23 @@ class Win(QtWidgets.QMainWindow):
             veil.play()
             self.header.nudge()
 
+    # ---- hosting hooks (workbench_module.py); inert when standalone ----
+    def statusBar(self):
+        if self._embed:
+            return _StatusRelay(self._embed.get("status") or (lambda *_args: None))
+        return super().statusBar()
+
+    def menuBar(self):
+        if self._embed:
+            # A hosted window keeps its help menu hidden, which also keeps its F1 /
+            # Ctrl+Shift+H inactive; the workbench routes help to the page in front.
+            bar = getattr(self, "_hidden_menu_bar", None)
+            if bar is None:
+                bar = self._hidden_menu_bar = QtWidgets.QMenuBar(self)
+                bar.hide()
+            return bar
+        return super().menuBar()
+
     def _update_theme_button(self):
         other = "dark" if self._theme_mode == "light" else "light"
         self.theme_button.setText(("☾ " if other == "dark" else "☀ ") + MODE_NAMES[other].split(" · ")[0] + "色")
@@ -752,6 +872,15 @@ class Win(QtWidgets.QMainWindow):
         self._update_motion_button()
 
     def paintEvent(self, event):
+        if self._embed:
+            # Paint the window ground as if seen through the workbench window, so
+            # the stipple runs on without a seam at this page's edge.
+            top = self.window()
+            p = QtGui.QPainter(self)
+            p.translate(-QtCore.QPointF(self.mapTo(top, QtCore.QPoint(0, 0))))
+            self._backdrop.paint(top, p)
+            p.end()
+            return
         self._backdrop.paint(self)
 
     def showEvent(self, event):
@@ -768,13 +897,21 @@ class Win(QtWidgets.QMainWindow):
         pg.setConfigOption("foreground", c["text"])
 
     def _toggle_theme(self):
-        self._theme_mode = "dark" if self._theme_mode == "light" else "light"
-        apply_theme(QtWidgets.QApplication.instance(), self._theme_mode)
+        self.apply_mode("dark" if self._theme_mode == "light" else "light")
+
+    def apply_mode(self, mode):
+        """Switch day / night; hosted, the workbench has already set the style sheet."""
+        if mode not in PALETTES:
+            return
+        self._theme_mode = mode
+        if not self._embed:
+            apply_theme(QtWidgets.QApplication.instance(), self._theme_mode)
+            self._settings.setValue("ui/crane_theme", self._theme_mode)
         self._motion.set_mode(self._theme_mode)
-        self._settings.setValue("ui/crane_theme", self._theme_mode)
         self.update()
         self._style_plots()
-        self._update_theme_button()
+        if hasattr(self, "theme_button"):
+            self._update_theme_button()
         c = PALETTES[self._theme_mode]
         for plot in self.findChildren(pg.GraphicsLayoutWidget):
             plot.setBackground(c["surface_low"])
@@ -825,6 +962,9 @@ class Win(QtWidgets.QMainWindow):
             self.agent.publish("handoff", {"manifest": destination, "source": source,
                                            "training_triggered": False})
             self.statusBar().showMessage("移交清单已生成 · RC Studio 未收到写操作", 8000)
+            if self._embed and self._embed.get("publish"):
+                # The workbench may offer "导入到训练"; RC Studio then imports and verifies it itself.
+                self._embed["publish"]("handoff.created", {"manifest": destination, "source": source})
         except (OSError, ValueError) as exc:
             QtWidgets.QMessageBox.warning(self, "生成移交清单失败", str(exc))
 
@@ -848,6 +988,10 @@ class Win(QtWidgets.QMainWindow):
 
     # ---- Responsive workspace & side docks ----
     def _toggle_sidebars(self):
+        if self.side_panel is not None:
+            self.side_panel.toggle()
+            self._sync_sidebars_button()
+            return
         show = not (self._runtime_dock.isVisible() or self._mapper_dock.isVisible())
         self._runtime_dock.setVisible(show)
         self._mapper_dock.setVisible(show)
@@ -855,11 +999,19 @@ class Win(QtWidgets.QMainWindow):
 
     def _sync_sidebars_button(self, *_args):
         if hasattr(self, "workspace"):
+            if self.side_panel is not None:
+                self.workspace.set_sidebar_visible(not self.side_panel.is_collapsed())
+                return
             self.workspace.set_sidebar_visible(
                 self._runtime_dock.isVisible() or self._mapper_dock.isVisible())
 
     def _reset_ui_layout(self):
         # Recover from a geometry/dock state saved on another monitor or DPI.
+        if self.side_panel is not None:
+            self.workspace.set_layout_mode("auto")
+            self.side_panel.reset()
+            self._sync_sidebars_button()
+            return
         self._settings.remove("ui/geometry")
         self._settings.remove("ui/docks")
         self.workspace.set_layout_mode("auto")
@@ -1280,7 +1432,12 @@ class Win(QtWidgets.QMainWindow):
         except Exception as e:
             self.status.setPlainText("SAM3 health ERROR: " + repr(e))
 
-    def closeEvent(self, e):
+    def shutdown(self):
+        """Close the recording, devices and services; safe to call twice."""
+        if getattr(self, "_shut_down", False):
+            return
+        self._shut_down = True
+        self.t.stop()
         current = self.agent.session.status()
         if current.get("active"):
             try:
@@ -1290,19 +1447,24 @@ class Win(QtWidgets.QMainWindow):
                 pass
         if hasattr(self, "learning"):
             self.learning.shutdown()
-        self._settings.setValue("ui/geometry", self.saveGeometry())
-        self._settings.setValue("ui/docks", self.saveState())
+        if not self._embed:
+            self._settings.setValue("ui/geometry", self.saveGeometry())
+            self._settings.setValue("ui/docks", self.saveState())
+            self._settings.setValue("ui/crane_theme", self._theme_mode)
         self._settings.setValue("ui/layout_mode", self.workspace.mode)
-        self._settings.setValue("ui/crane_theme", self._theme_mode)
         self.agent.close()
         self.sam.close()
         self.hp.close()
         self.br.close()
+
+    def closeEvent(self, e):
+        self.shutdown()
         super().closeEvent(e)
 
 
-def main():
-    p = argparse.ArgumentParser()
+def build_parser():
+    """E-Brush start-up options; the workbench passes its unknown flags through these."""
+    p = argparse.ArgumentParser(description="E-Brush Studio")
     p.add_argument("--camera-backend", choices=["direct", "shm", "none"], default="shm")
     p.add_argument("--camera-reconnect", action=argparse.BooleanOptionalAction, default=True,
                    help="Keep retrying the HP60C camera in the background after a failure")
@@ -1324,7 +1486,11 @@ def main():
     p.add_argument("--sam3-prompt")
     p.add_argument("--agent-host", default="127.0.0.1")
     p.add_argument("--agent-port", type=int, default=8765)
-    a = p.parse_args()
+    return p
+
+
+def main():
+    a = build_parser().parse_args()
     q = QtWidgets.QApplication(sys.argv)
     q.setStyle("Fusion")
     w = Win(a)

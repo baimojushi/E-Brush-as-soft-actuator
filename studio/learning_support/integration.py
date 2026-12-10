@@ -102,6 +102,9 @@ def install(window):
 
     def reveal(key):
         # Only show existing panels/docks; never call click(), start(), confirm(), commit() or setValue().
+        embed = getattr(window, "_embed", None) or {}
+        if embed.get("navigate"):
+            embed["navigate"]()          # bring the acquisition page to the front first
         suffix = None
         if key.startswith("eb.pose."): suffix = "pose"
         elif key.startswith("eb.hallcal."): suffix = "hallcal"
@@ -114,6 +117,14 @@ def install(window):
             names = [label for label, topic in VIEW_HELP.items() if topic == "eb.view." + suffix]
             if names:
                 window.workspace.select_named_views(names)
+        panel = getattr(window, "side_panel", None)
+        if panel is not None:
+            for prefixes, section in ((("eb.map.", "eb.mapping"), "mapping"), (("eb.depth.",), "depth"),
+                                      (("eb.sam.",), "sam3"), (("eb.runtime",), "runtime"),
+                                      (("eb.serial", "eb.reconnect", "eb.auto_reconnect"), "brush")):
+                if key.startswith(prefixes):
+                    panel.reveal(section)
+            return
         if key.startswith(("eb.map.", "eb.mapping")):
             window._mapper_dock.show()
         if key.startswith(("eb.depth.", "eb.sam.", "eb.runtime", "eb.serial", "eb.reconnect", "eb.auto_reconnect")):

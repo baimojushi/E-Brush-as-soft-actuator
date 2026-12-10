@@ -394,6 +394,7 @@ class ClickBloom(QtCore.QObject):
     def eventFilter(self, obj, event):
         if (event.type() == QtCore.QEvent.MouseButtonRelease and state().enabled
                 and isinstance(obj, QtWidgets.QAbstractButton) and obj.isEnabled()
+                and obj.property("clickBloom") is not False
                 and event.button() == QtCore.Qt.LeftButton and obj.rect().contains(event.position().toPoint())):
             window = obj.window()
             if window is not None and window.windowType() != QtCore.Qt.Popup:

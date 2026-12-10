@@ -558,6 +558,7 @@ class BrushSource:
         io_error = str(getattr(receiver, 'last_io_error', '') or '') if receiver else ''
         return {
             'connected': connected,  # radio/USB connected, not proof of valid packets
+            'connecting': bool(receiver and getattr(receiver, 'connecting', False)),  # BLE scan in progress
             'streaming_data': streaming,  # recent CRC-checked DATA frames
             'valid_data_frames': frame_count,
             'last_data_age_s': round(age_s, 3) if age_s is not None else None,

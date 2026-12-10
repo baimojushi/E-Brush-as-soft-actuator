@@ -28,8 +28,15 @@ class ResponsiveWorkspace(QtWidgets.QWidget):
         ("tabs", "标签聚焦"),
     )
 
-    def __init__(self, views, parent=None):
+    def __init__(self, views, parent=None, compact=False, icon=None):
         super().__init__(parent)
+        # compact: one slim toolbar (layout icons + a views menu) used inside the workbench;
+        # icon(widget, name, size, role) themes its buttons. Standalone keeps the two rows.
+        self.compact = bool(compact)
+        self._icon = icon
+        self._mode_buttons = {}
+        self._view_actions = []
+        self.views_button = None
         self.views = list(views)
         self.visible_flags = [True] * len(self.views)
         self.mode = "auto"
@@ -51,11 +58,15 @@ class ResponsiveWorkspace(QtWidgets.QWidget):
         controls_scroll.setWidgetResizable(False)
         controls_scroll.setFixedHeight(48)
         controls_widget = QtWidgets.QWidget()
+        controls_widget.setObjectName("workspace_toolbar")
         controls = QtWidgets.QHBoxLayout(controls_widget)
-        controls.setSizeConstraint(QtWidgets.QLayout.SetMinAndMaxSize)
+        if not self.compact:
+            controls.setSizeConstraint(QtWidgets.QLayout.SetMinAndMaxSize)
         controls.setContentsMargins(4, 0, 4, 0)
         controls.setSpacing(8)
-        controls.addWidget(QtWidgets.QLabel("视图布局"))
+        self._controls = controls
+        layout_label = QtWidgets.QLabel("视图布局")
+        controls.addWidget(layout_label)
         self.mode_combo = _help_anchor(QtWidgets.QComboBox(), 'eb.layout')
         for key, label in self.MODES:
             self.mode_combo.addItem(label, userData=key)
@@ -73,6 +84,45 @@ class ResponsiveWorkspace(QtWidgets.QWidget):
         self.calibration_button.clicked.connect(lambda: self.select_named_views(["姿态映射校准", "霍尔外参标定", "三维场景"]))
         controls.addWidget(self.calibration_button)
         controls.addStretch(1)
+        if self.compact:
+            for widget in (layout_label, self.mode_combo, self.all_button, self.sensor_button,
+                           self.calibration_button):
+                widget.hide()
+            glyphs = {"auto": "grid", "two": "columns", "one": "rows", "tabs": "tabs"}
+            for key, label in self.MODES:
+                button = _help_anchor(QtWidgets.QToolButton(), 'eb.layout')
+                button.setObjectName("workspace_mode_button")
+                button.setCheckable(True)
+                button.setAutoRaise(True)
+                button.setToolTip(label)
+                button.setAccessibleName(label)
+                if self._icon:
+                    self._icon(button, glyphs[key], 18, "muted")
+                else:
+                    button.setText(label)
+                button.clicked.connect(lambda _checked=False, k=key: self.set_layout_mode(k))
+                controls.addWidget(button)
+                self._mode_buttons[key] = button
+            self.views_button = _help_anchor(QtWidgets.QToolButton(), 'eb.layout.all')
+            self.views_button.setObjectName("workspace_views_button")
+            self.views_button.setText("视图")
+            self.views_button.setToolTip("选择要显示的面板")
+            self.views_button.setPopupMode(QtWidgets.QToolButton.InstantPopup)
+            self.views_button.setToolButtonStyle(QtCore.Qt.ToolButtonTextBesideIcon)
+            if self._icon:
+                self._icon(self.views_button, "eye", 16, "muted")
+            menu = QtWidgets.QMenu(self.views_button)
+            show_all = menu.addAction("全部显示")
+            show_all.triggered.connect(lambda _checked=False: self.select_views(range(len(self.views))))
+            menu.addSeparator()
+            for index, (name, _) in enumerate(self.views):
+                action = menu.addAction(name)
+                action.setCheckable(True)
+                action.setChecked(True)
+                action.toggled.connect(lambda value, i=index: self.set_view_visible(i, value))
+                self._view_actions.append(action)
+            self.views_button.setMenu(menu)
+            controls.addWidget(self.views_button)
         self.layout_info = QtWidgets.QLabel("")
         self.layout_info.setObjectName("studio_caption")
         controls.addWidget(self.layout_info)
@@ -84,9 +134,22 @@ class ResponsiveWorkspace(QtWidgets.QWidget):
         self.reset_button.setToolTip("恢复自动分栏、默认窗口位置和左右工具栏")
         self.reset_button.clicked.connect(self.resetLayoutRequested.emit)
         controls.addWidget(self.reset_button)
-        controls_widget.adjustSize()
-        controls_scroll.setWidget(controls_widget)
-        root.addWidget(controls_scroll)
+        if self.compact:
+            self.layout_info.hide()
+            for button, glyph, tip in ((self.sidebar_button, "panel-close", "收起 / 展开收纳栏（Ctrl+B）"),
+                                       (self.reset_button, "reset", "恢复自动分栏与收纳栏默认宽度")):
+                button.setObjectName("workspace_icon_button")
+                button.setToolTip(tip)
+                button.setAccessibleName(tip)
+                if self._icon:
+                    button.setText("")
+                    self._icon(button, glyph, 18, "muted")
+            controls_widget.setFixedHeight(48)
+            root.addWidget(controls_widget)
+        else:
+            controls_widget.adjustSize()
+            controls_scroll.setWidget(controls_widget)
+            root.addWidget(controls_scroll)
 
         # View selection always scrolls horizontally instead of making the
         # main window grow wider than a laptop screen.
@@ -115,6 +178,8 @@ class ResponsiveWorkspace(QtWidgets.QWidget):
         strip.adjustSize()
         self.view_strip.setWidget(strip)
         root.addWidget(self.view_strip)
+        if self.compact:
+            self.view_strip.hide()          # the views menu replaces the chip strip
 
         self.grid_scroll = QtWidgets.QScrollArea()
         self.grid_scroll.setObjectName("view_grid_scroll")
@@ -171,7 +236,14 @@ class ResponsiveWorkspace(QtWidgets.QWidget):
             self._reflow_timer.start()
         return super().eventFilter(obj, event)
 
+    def add_leading(self, widget, stretch=3):
+        """Put ``widget`` (the section tabs) at the start of the toolbar row."""
+        self._controls.insertWidget(0, widget, stretch)
+
     def set_sidebar_visible(self, visible):
+        if self.compact and self._icon:
+            self._icon(self.sidebar_button, "panel-close" if visible else "panel-open", 18, "muted")
+            return
         self.sidebar_button.setText("隐藏侧栏" if visible else "显示侧栏")
 
     def set_layout_mode(self, mode):
@@ -219,6 +291,23 @@ class ResponsiveWorkspace(QtWidgets.QWidget):
             self._rebuild()
 
     def _rebuild(self):
+        self._rebuild_layout()
+        self._sync_compact()
+
+    def _sync_compact(self):
+        if not self.compact:
+            return
+        for key, button in self._mode_buttons.items():
+            button.blockSignals(True)
+            button.setChecked(key == self.mode)
+            button.blockSignals(False)
+        for index, action in enumerate(self._view_actions):
+            action.blockSignals(True)
+            action.setChecked(bool(self.visible_flags[index]))
+            action.blockSignals(False)
+        self.views_button.setText(f"视图 {sum(self.visible_flags)}/{len(self.views)}")
+
+    def _rebuild_layout(self):
         # Save the focused view before moving the same persistent QWidget
         # between a grid and a QTabWidget. Never delete a view on reflow.
         focus_tile = self.tabs.currentWidget()
