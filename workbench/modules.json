@@ -1,0 +1,26 @@
+{
+  "contract": 1,
+  "modules": [
+    {
+      "id": "ebrush", "title": "E-Brush 采集",
+      "path": "studio", "import": "workbench_module", "factory": "create_module",
+      "pages": [{"key": "acquire", "title": "数据采集", "icon": "brush", "order": 20}],
+      "stages": [{"key": "capture", "order": 10, "title": "数据采集", "icon": "brush", "page": "acquire",
+                  "desc": "连接毛笔，录制运笔与传感数据", "metric": {"tag": "Data"}}],
+      "standalone": {"cwd": "studio", "python": [".venv/Scripts/python.exe", ".venv/bin/python"],
+                     "args": ["-u", "main.py", "--camera-backend", "none"]}
+    },
+    {
+      "id": "rcstudio", "title": "RC 训练",
+      "path": "rcstudio", "import": "rcstudio.workbench_module", "factory": "create_module",
+      "pages": [{"key": "train", "title": "模型训练", "icon": "reservoir", "order": 30},
+                {"key": "lab", "title": "直觉实验室", "icon": "lab", "order": 40}],
+      "stages": [{"key": "train", "order": 20, "title": "模型训练", "icon": "reservoir", "page": "train",
+                  "desc": "用多份独立录制训练储备池模型", "metric": {"tag": "Training"}},
+                 {"key": "evaluate", "order": 30, "title": "预测评估", "icon": "evaluate", "page": "train",
+                  "desc": "回放预测，与持续性基线对比", "metric": {"tag": "Evaluate"}}],
+      "standalone": {"cwd": "rcstudio", "python": [".venv/Scripts/python.exe", ".venv/bin/python"],
+                     "args": ["-m", "rcstudio", "gui"]}
+    }
+  ]
+}

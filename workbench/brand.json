@@ -1,0 +1,9 @@
+{
+  "wordmark": "E·BRUSH STUDIO",
+  "tagline": "采集 · 训练 · 预测",
+  "window_title": "E·Brush 工作台 · 采集 / 训练 / 预测",
+  "hero_title": "笔势智能",
+  "hero_subtitle": "从真实运笔中学习，预测下一刻的笔势。",
+  "splash_subtitle": "山羊与黄貂 · 从采集到预测",
+  "emblem": {"light": "../studio/assets/emblem_light.png", "dark": "../studio/assets/emblem_dark.png"}
+}
