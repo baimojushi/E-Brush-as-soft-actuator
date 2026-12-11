@@ -366,7 +366,7 @@ class Win(QtWidgets.QMainWindow):
             self._motion.set_enabled(bool(self._embed.get("motion", True)))
         else:
             self._motion.set_enabled(str(self._settings.value("ui/motion", "true")).lower() != "false")
-        self._backdrop = journey_motion.JourneyBackdrop()
+        self._backdrop = journey_motion.JourneyBackdrop(plain=bool(self._embed))
         self._splash_played = bool(self._embed)      # the workbench plays its own opening
         journey_motion.ClickBloom.install(QtWidgets.QApplication.instance())
         self._style_plots()

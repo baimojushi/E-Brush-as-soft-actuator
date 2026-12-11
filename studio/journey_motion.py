@@ -86,10 +86,16 @@ def _span(t, start, end):
 # Window ground: tiled stipple, painted from QMainWindow.paintEvent
 # --------------------------------------------------------------------------
 class JourneyBackdrop:
+    """Window ground.  Standalone it keeps the tiled stipple; hosted by the workbench it is
+    a plain gradient, because the home page paints its own single mountain range and a
+    second, unrelated pattern under it read as noise (hard bands every 220 px, uneven grey
+    at fractional display scaling, and grain showing through the cards)."""
+
     CELL = 220
 
-    def __init__(self):
+    def __init__(self, plain=False):
         self._tiles = {}
+        self.plain = bool(plain)
 
     def _tile(self, mode):
         if mode not in self._tiles:
@@ -109,7 +115,8 @@ class JourneyBackdrop:
         grad.setColorAt(0.45, art.qcolor(c["surface"]))
         grad.setColorAt(1.0, art.qcolor(c["sky_bottom"]))
         painter.fillRect(rect, grad)
-        painter.drawTiledPixmap(rect, self._tile(mode), QtCore.QPoint(60, 40))
+        if not self.plain:
+            painter.drawTiledPixmap(rect, self._tile(mode), QtCore.QPoint(60, 40))
         if own:
             painter.end()
 
@@ -130,8 +137,6 @@ class JourneyHeader(QtWidgets.QWidget):
         self._clock.start()
         self._stage = stage.JourneyStage()
         self._stage.set_view(J.JourneyView(J.REST, 0.0, None), 0.0)
-        self._grain = None
-        self._grain_mode = None
         self._last_frame = -1
         self._timer = QtCore.QTimer(self)
         self._timer.setTimerType(QtCore.Qt.CoarseTimer)
@@ -218,9 +223,6 @@ class JourneyHeader(QtWidgets.QWidget):
         mode = state().mode
         c = PALETTES[mode]
         w, h = self.width(), self.height()
-        if self._grain_mode != mode:
-            self._grain_mode = mode
-            self._grain = art.paper_fibre(512, self.HEIGHT, mode, amount=0.06)
         p = QtGui.QPainter(self)
         p.setRenderHint(QtGui.QPainter.Antialiasing, True)
         clip = QtGui.QPainterPath()
@@ -238,15 +240,16 @@ class JourneyHeader(QtWidgets.QWidget):
             self._stage.paint(p, rect, mode, self.now(), animate=state().enabled,
                               tag=right - left >= 330, focus=(left + 6, right - 6))
         p.setClipPath(clip)
-        # scrim so the brand and the controls stay legible over the scenery
-        for x0, x1 in ((0, min(left + 24, w)), (w, max(right - 16, 0))):
-            scrim = QtGui.QLinearGradient(x0, 0, x1, 0)
-            scrim.setColorAt(0.0, art.qcolor(c["sky_top"], 235))
-            scrim.setColorAt(0.75, art.qcolor(c["sky_top"], 130))
+        # Solid scrim under the brand and the controls, fading only in the last 30 px, so
+        # tab and button text never sits on moving scenery.
+        for edge, near_edge, far_edge in ((0.0, min(left + 4.0, w), min(left + 34.0, w)),
+                                          (float(w), max(right - 4.0, 0.0), max(right - 34.0, 0.0))):
+            solid = QtCore.QRectF(min(edge, near_edge), 0, abs(near_edge - edge), h)
+            p.fillRect(solid, art.qcolor(c["sky_top"], 255))
+            scrim = QtGui.QLinearGradient(near_edge, 0, far_edge, 0)
+            scrim.setColorAt(0.0, art.qcolor(c["sky_top"], 255))
             scrim.setColorAt(1.0, art.qcolor(c["sky_top"], 0))
-            p.fillRect(QtCore.QRectF(min(x0, x1), 0, abs(x1 - x0), h), scrim)
-        if self._grain is not None:
-            p.drawTiledPixmap(self.rect(), self._grain)
+            p.fillRect(QtCore.QRectF(min(near_edge, far_edge), 0, abs(far_edge - near_edge), h), scrim)
         p.setClipping(False)
         p.setBrush(QtCore.Qt.NoBrush)
         p.setPen(QtGui.QPen(art.qcolor(c["gold"], 110), 1))

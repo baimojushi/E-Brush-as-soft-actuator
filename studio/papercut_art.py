@@ -1171,8 +1171,12 @@ def draw_feather(painter, mode, x, y, scale=1.0, angle=0.0, alpha=1.0):
     painter.restore()
 
 
-def draw_hills(painter, mode, cuts, rect, offsets, frame=0, tops=None, first_layer=0):
-    """Paint hill layers (far to near) across ``rect``; ``offsets`` scroll each layer."""
+def draw_hills(painter, mode, cuts, rect, offsets, frame=0, tops=None, first_layer=0, boil=True, glow=True):
+    """Paint hill layers (far to near) across ``rect``; ``offsets`` scroll each layer.
+
+    ``boil=False`` keeps the first cut variant (scenery that holds still while the characters
+    shake); ``glow=False`` leaves out the stippled light along the crest.
+    """
     c = PALETTES[mode]
     keys = ("hill_far", "hill_mid", "hill_near")
     painter.save()
@@ -1181,7 +1185,7 @@ def draw_hills(painter, mode, cuts, rect, offsets, frame=0, tops=None, first_lay
     for i, (cut, period) in enumerate(cuts):
         layer = first_layer + i
         top = rect.top() + (tops[i] if tops else 0)
-        path = cut.path(frame // 2 + layer)
+        path = cut.path((frame // 2 + layer) if boil else layer)
         start = rect.left() - (offsets[i] % period) - period
         # shadows first, then paper, so neighbouring tiles never shade each other
         for brush, dx, dy in ((qcolor(c["shadow"], 70 if mode == "dark" else 40), 0.8, -1.2),
@@ -1191,11 +1195,12 @@ def draw_hills(painter, mode, cuts, rect, offsets, frame=0, tops=None, first_lay
             while x < rect.right():
                 painter.drawPath(path.translated(x + dx, top + dy))
                 x += period
-        glow = hill_glow(period, rect.height(), layer, mode)
-        x = start
-        while x < rect.right():
-            painter.drawPixmap(int(x), int(top), glow)
-            x += period
+        if glow:
+            specks = hill_glow(period, rect.height(), layer, mode)
+            x = start
+            while x < rect.right():
+                painter.drawPixmap(int(x), int(top), specks)
+                x += period
     painter.restore()
 
 

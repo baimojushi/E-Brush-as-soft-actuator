@@ -5,6 +5,8 @@
   泥金 once the stage before it has produced something the next one can use.
 * ``constellation_svg``: the faint star net behind the home page.  It echoes the
   ring of stars round the emblem and the network lines of the reference design.
+* ``far_range_svg``: one soft ink-wash mountain range behind the home page.  It
+  has no grain and no tiling: two low-frequency ridges fade into mist.
 * ``device_svg``: the glyph above the device panel, one picture per link state.
 
 Everything stays inside the SVG Tiny 1.2 subset rendered by QtSvg, and the same
@@ -150,31 +152,108 @@ def constellation_points(width, height, seed=11, spacing=150.0):
     return points
 
 
-def constellation_svg(width, height, colors, seed=11, spacing=150.0):
-    """Hairline net of near neighbours with a few four-point stars (deterministic)."""
+def constellation_svg(width, height, colors, seed=11, spacing=150.0, lines=True, y_max=None, keep=1.0):
+    """Hairline net of near neighbours with a few four-point stars (deterministic).
+
+    ``lines=False`` leaves only the stars; ``y_max`` keeps stars above that y and
+    fades them out over its last third; ``keep`` (0..1) thins the stars.  The
+    defaults reproduce the original picture.
+    """
     rng = random.Random(seed * 7 + 3)
+    thin = random.Random(seed * 13 + 5)
     points = constellation_points(width, height, seed, spacing)
-    edges = set()
-    for a, p in enumerate(points):
-        near = sorted((math.hypot(p[0] - q[0], p[1] - q[1]), b) for b, q in enumerate(points) if b != a)
-        for dist, b in near[:rng.choice((1, 2, 2, 3))]:
-            if dist < spacing * 1.35:
-                edges.add((min(a, b), max(a, b)))
-    parts = [f'<g fill="none" stroke="{colors["line"]}" stroke-opacity="{colors.get("line_alpha", 0.12):.3f}" '
-             'stroke-width="1">']
-    for a, b in sorted(edges):
-        (x0, y0), (x1, y1) = points[a], points[b]
-        parts.append(f'<path d="M{_n(x0)} {_n(y0)}L{_n(x1)} {_n(y1)}"/>')
-    parts.append("</g>")
+    parts = []
+    if lines:
+        edges = set()
+        for a, p in enumerate(points):
+            near = sorted((math.hypot(p[0] - q[0], p[1] - q[1]), b) for b, q in enumerate(points) if b != a)
+            for dist, b in near[:rng.choice((1, 2, 2, 3))]:
+                if dist < spacing * 1.35:
+                    edges.add((min(a, b), max(a, b)))
+        parts.append(f'<g fill="none" stroke="{colors["line"]}" stroke-opacity="{colors.get("line_alpha", 0.12):.3f}" '
+                     'stroke-width="1">')
+        for a, b in sorted(edges):
+            (x0, y0), (x1, y1) = points[a], points[b]
+            parts.append(f'<path d="M{_n(x0)} {_n(y0)}L{_n(x1)} {_n(y1)}"/>')
+        parts.append("</g>")
     star_alpha = colors.get("star_alpha", 0.5)
     for x, y in points:
-        if rng.random() < 0.28:
-            parts.append(f'<path d="{_star(x, y, rng.uniform(3.0, 6.5))}" fill="{colors["star"]}" '
-                         f'fill-opacity="{star_alpha:.3f}" stroke="none"/>')
+        four = rng.random() < 0.28                 # draw order of rng is kept whatever is filtered
+        size = rng.uniform(3.0, 6.5) if four else rng.uniform(1.4, 2.3)
+        if keep < 1.0 and thin.random() > keep:
+            continue
+        fade = 1.0
+        if y_max is not None:
+            if y > y_max:
+                continue
+            fade = min(1.0, (y_max - y) / (y_max * 0.34))
+        if four:
+            parts.append(f'<path d="{_star(x, y, size)}" fill="{colors["star"]}" '
+                         f'fill-opacity="{star_alpha * fade:.3f}" stroke="none"/>')
         else:
-            parts.append(f'<circle cx="{_n(x)}" cy="{_n(y)}" r="{rng.uniform(1.4, 2.3):.2f}" '
-                         f'fill="{colors["star"]}" fill-opacity="{star_alpha * 0.7:.3f}" stroke="none"/>')
+            parts.append(f'<circle cx="{_n(x)}" cy="{_n(y)}" r="{size:.2f}" '
+                         f'fill="{colors["star"]}" fill-opacity="{star_alpha * 0.7 * fade:.3f}" stroke="none"/>')
     return _doc(width, height, parts)
+
+
+# ---------------------------------------------------------------------------
+# Far range: one soft ink-wash mountain range
+# ---------------------------------------------------------------------------
+def _smooth(x):
+    return x * x * (3 - 2 * x)
+
+
+def range_ridge(width, base_y, top_y, peak_x, spread, undulation, phase, step=8.0):
+    """Ridge line as (x, y) samples: one main peak, a gentle swell and a slow ripple.
+
+    All periods are fractions of ``width`` so nothing tiles or repeats, and no term
+    has a wavelength under ~0.3 of the width (no jagged edge, however large the window).
+    """
+    rise = max(8.0, base_y - top_y)
+    pts = []
+    n = max(2, int(math.ceil(width / step)))
+    for i in range(n + 1):
+        x = width * i / n
+        u = (x - peak_x) / max(1.0, spread)
+        peak = math.exp(-u * u) * (1.0 + 0.10 * math.tanh(u))                # slightly steeper on one side
+        swell = 0.5 + 0.5 * math.sin(2 * math.pi * x / (width * 1.15) + phase)
+        ripple = math.sin(2 * math.pi * x / (width * 0.43) + phase * 1.7)
+        h = rise * (0.86 * peak + undulation * (0.55 * swell + 0.12 * ripple) * (0.45 + 0.55 * _smooth(min(1.0, abs(u) / 3.0))))
+        pts.append((x, base_y - max(0.0, h)))
+    return pts
+
+
+def _ridge_fill(pts, width, base_y, gid, color, alpha, top_y):
+    d = "M" + "L".join(f"{_n(x)} {_n(y)}" for x, y in pts) + f"L{_n(width)} {_n(base_y)}L0 {_n(base_y)}Z"
+    stops = ((0.0, 1.0), (0.45, 0.55), (1.0, 0.0))                           # dense crest, melts into mist
+    grad = (f'<linearGradient id="{gid}" gradientUnits="userSpaceOnUse" x1="0" y1="{_n(top_y)}" x2="0" y2="{_n(base_y)}">'
+            + "".join(f'<stop offset="{o:.2f}" stop-color="{color}" stop-opacity="{alpha * k:.3f}"/>' for o, k in stops)
+            + "</linearGradient>")
+    return grad, f'<path d="{d}" fill="url(#{gid})" stroke="none"/>'
+
+
+def far_range_svg(width, height, colors, base_y=None, peak_x=None, top_y=None):
+    """Two overlapping ridges, darkest at the crest and fading to mist at ``base_y``.
+
+    colors: range_far, range_near, range_alpha.  ``base_y`` is where the mist ends
+    (default 58% of the height), ``peak_x`` the main summit (default 76% of the width),
+    ``top_y`` the summit's y (default 12% of the height).  No texture, no hard edge.
+    """
+    w, h = float(width), float(height)
+    base = float(base_y) if base_y is not None else h * 0.58
+    top = float(top_y) if top_y is not None else h * 0.12
+    top = min(top, base - 40.0)
+    peak = float(peak_x) if peak_x is not None else w * 0.76
+    alpha = float(colors.get("range_alpha", 0.2))
+    far = range_ridge(w, base, top, peak, w * 0.20, 0.34, 0.9)
+    near = range_ridge(w, base, top + (base - top) * 0.34, peak - w * 0.30, w * 0.26, 0.40, 2.6)
+    defs, body = [], []
+    for gid, pts, key, a, t in (("rf", far, "range_far", alpha, top),
+                                ("rn", near, "range_near", alpha * 0.9, top + (base - top) * 0.34)):
+        g, shape = _ridge_fill(pts, w, base, gid, colors[key], a, min(y for _x, y in pts))
+        defs.append(g)
+        body.append(shape)
+    return _doc(w, h, ["<defs>" + "".join(defs) + "</defs>"] + body)
 
 
 # ---------------------------------------------------------------------------

@@ -558,32 +558,58 @@ class ModuleTile(QtWidgets.QPushButton):
 
 
 class _Canvas(QtWidgets.QWidget):
-    """Home background: the constellation, rendered once per size bucket and theme."""
+    """Home background: one soft mountain range and a few stars, each rendered once per size and theme.
 
-    def __init__(self):
+    The range stands on the top of the 其他模块 title (``anchors`` returns base y, summit x and
+    summit y in canvas pixels) so the device disc hangs in front of its summit like a moon.
+    Stars live above the range's crest only and have no net, so nothing here competes with the
+    cards; neither layer has grain, tiling or hard edges.
+    """
+
+    def __init__(self, anchors=None):
         super().__init__()
         self.setObjectName("home_canvas")
-        self._colors, self._key, self._pix = {}, None, None
+        self._anchors = anchors
+        self._colors, self._stars_key, self._stars = {}, None, None
+        self._range_key, self._range = None, None
 
     def set_colors(self, colors):
         if colors.get("mode") != self._colors.get("mode"):
-            self._key = None
+            self._stars_key = self._range_key = None
         self._colors = dict(colors)
         self.update()
+
+    def _range_pixmap(self):
+        w, h = max(1, self.width()), max(1, self.height())
+        base, peak, top = self._anchors() if self._anchors else (h * 0.58, w * 0.76, h * 0.12)
+        # quantised, so a window drag does not re-render at every pixel
+        base, peak, top = (int(base) // 6 * 6, int(peak) // 12 * 12, int(top) // 6 * 6)
+        key = (w // 16, h // 16, base, peak, top, self._colors.get("mode"))
+        if key != self._range_key:
+            c = self._colors
+            svg = art.far_range_svg(w, h, {"range_far": c["range_far"], "range_near": c["range_near"],
+                                           "range_alpha": c["range_alpha"]}, base_y=base, peak_x=peak, top_y=top)
+            self._range = render_svg(svg, w, h, self.devicePixelRatioF())
+            self._range_key = key
+        return self._range
+
+    def _star_pixmap(self):
+        key = (self.width() // 80 + 1, self.height() // 80 + 1, self._colors.get("mode"))
+        if key != self._stars_key:
+            w, h = key[0] * 80, key[1] * 80
+            c = self._colors
+            svg = art.constellation_svg(w, h, {"line": c["line"], "star": c["star"], "star_alpha": c["star_alpha"]},
+                                        lines=False, y_max=h * 0.45, keep=0.45)
+            self._stars = render_svg(svg, w, h, self.devicePixelRatioF())
+            self._stars_key = key
+        return self._stars
 
     def paintEvent(self, _event):
         if not self._colors:
             return
-        key = (self.width() // 80 + 1, self.height() // 80 + 1, self._colors.get("mode"))
-        if key != self._key:
-            w, h = key[0] * 80, key[1] * 80
-            c = self._colors
-            svg = art.constellation_svg(w, h, {"line": c["line"], "line_alpha": c["line_alpha"],
-                                               "star": c["star"], "star_alpha": c["star_alpha"]})
-            self._pix = render_svg(svg, w, h, self.devicePixelRatioF())
-            self._key = key
         p = QtGui.QPainter(self)
-        p.drawPixmap(0, 0, self._pix)
+        p.drawPixmap(0, 0, self._star_pixmap())
+        p.drawPixmap(0, 0, self._range_pixmap())
         p.end()
 
 
@@ -601,7 +627,7 @@ class HomePage(QtWidgets.QScrollArea):
         self.viewport().setAutoFillBackground(False)
         self._icons, self._motion = icons, motion
         self._stages, self._cards, self._tiles, self._tile_keys = [], [], [], None
-        self.canvas = _Canvas()
+        self.canvas = _Canvas(self._range_anchors)
         self.canvas.setMinimumSize(1060, 640)
         self.setWidget(self.canvas)
         row = QtWidgets.QHBoxLayout(self.canvas)
@@ -632,6 +658,21 @@ class HomePage(QtWidgets.QScrollArea):
         self._grid.setSpacing(12)
         right.addWidget(tiles, 4)
         row.addLayout(right, 50)
+
+    def _range_anchors(self):
+        """(base y, summit x, summit y) of the far range, from where the widgets actually are."""
+        canvas = self.canvas
+        pt = self.modules_title.mapTo(canvas, QtCore.QPoint(0, 0))
+        base = pt.y() - 10 if self.modules_title.isVisible() else canvas.height() * 0.58
+        dev = self.device.mapTo(canvas, QtCore.QPoint(0, 0))
+        # right of the device text, over the empty part of the panel
+        peak = dev.x() + self.device.width() * 0.80
+        top = dev.y() + self.device.height() * 0.06
+        return base, peak, top
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        self.canvas.update()
 
     def update_view(self, view, brand, emblem, colors):
         self._stages = list(view.get("stages") or [])

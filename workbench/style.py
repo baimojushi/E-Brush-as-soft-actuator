@@ -34,7 +34,7 @@ def base(t):
 
 
 def components(t):
-    card = rgba(t["card"], .93)
+    card = t["card"]          # opaque: nothing behind the home page may show through a card
     hair = rgba(t["gold"], .45)
     border = rgba(t["border"], .85)
     return f"""
@@ -122,7 +122,7 @@ def components(t):
     QLabel#device_chip[level="warning"] {{ color: {t['warning']}; }}
     QLabel#device_chip[level="error"] {{ color: {t['error']}; }}
     QLabel#hub_section_title {{ font-family: {SERIF}; font-size: 16px; font-weight: 700; letter-spacing: 1px; }}
-    QPushButton#module_tile {{ background: {rgba(t['card'], .88)}; border: 1px solid {rgba(t['border'], .8)};
+    QPushButton#module_tile {{ background: {t['card']}; border: 1px solid {rgba(t['border'], .8)};
         border-radius: 11px; padding: 0px; }}
     QPushButton#module_tile:hover {{ border-color: {rgba(t['primary'], .45)}; }}
     QLabel#module_title {{ font-size: 14px; font-weight: 700; color: {t['text']}; }}

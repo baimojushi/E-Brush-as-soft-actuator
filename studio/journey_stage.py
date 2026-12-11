@@ -248,9 +248,11 @@ class JourneyStage:
         p.setRenderHint(QtGui.QPainter.Antialiasing, True)
         self._sky(p, rect, mode, tq, view, fl, fw)
         hills = self._hills(mode, h * 0.62)
-        offs = [self._dist * v * s * 60 for v in (0.25, 0.55, 1.0)]
+        # the near layer must keep pace with the goat's feet; the far two drift slower so the
+        # backdrop calms down (they used to move at 0.25 / 0.55)
+        offs = [self._dist * v * s * 60 for v in (0.12, 0.30, 1.0)]
         A.draw_hills(p, mode, hills, QtCore.QRectF(rect.left(), rect.top() + h * 0.38, rect.width(), h * 0.62),
-                     offs, frame, tops=(0, 0, 0))
+                     offs, frame, tops=(0, 0, 0), boil=False, glow=False)
         hill_top, near_period = rect.top() + h * 0.38, hills[2][1]
         self._ground_at = lambda x: hill_top + A.hill_crest(near_period, h * 0.62, 2,
                                                             (x - rect.left() + offs[2]) % near_period) + 1.0 * s
@@ -497,7 +499,8 @@ class JourneyStage:
     def _sky(self, p, rect, mode, tq, view, fl, fw):
         w, h = rect.width(), rect.height()
         night = view.chapter in (J.REST, J.WAKE)
-        A.draw_light_shaft(p, mode, fl + fw * 0.52, rect.top() - 4, rect.bottom(), h * 2.2, alpha=1.0)
+        if mode != "dark":      # on the night palette the shaft was a flat grey wedge
+            A.draw_light_shaft(p, mode, fl + fw * 0.52, rect.top() - 4, rect.bottom(), h * 2.2, alpha=1.0)
         for i, (fx, fy, size, ph) in enumerate(self._stars):
             if not night and i % 2:
                 continue
