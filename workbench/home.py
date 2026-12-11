@@ -499,7 +499,18 @@ class DevicePanel(QtWidgets.QWidget):
                             "desc": "采集模块载入后，这里会显示毛笔的连接状态。"}
         self.glyph.set_state(device.get("state", "idle"), colors)
         self.title.setText(device.get("title", ""))
-        self.desc.setText(device.get("desc", ""))
+        text = device.get("desc", "")
+        self.desc.setText(text)
+        # A word-wrapped QLabel reports only one line of sizeHint, so the stretchy
+        # device column squeezes it and the wrapped status line is clipped. Reserve
+        # the real wrapped height so the grey description is never cut off.
+        if text:
+            wrap_w = self.desc.maximumWidth()
+            if wrap_w >= 10000:
+                wrap_w = self.desc.width() or 470
+            need = self.desc.heightForWidth(wrap_w)
+            if need > 0:
+                self.desc.setMinimumHeight(need)
         data = list(device.get("chips") or [])[:len(self.chips)]
         for index, chip in enumerate(self.chips):
             if index < len(data):
