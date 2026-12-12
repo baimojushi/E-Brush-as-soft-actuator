@@ -9,6 +9,15 @@ from pathlib import Path
 import numpy as np, cv2
 HERE=Path(__file__).resolve().parent;ROOT=HERE.parent;sys.path.insert(0,str(HERE))
 
+def _stream_url(base_url):
+    """Same host as the batch base URL, streaming path: live mask sessions."""
+    url = base_url.rstrip("/")
+    if url.startswith("https://"):
+        url = "wss://" + url[len("https://"):]
+    elif url.startswith("http://"):
+        url = "ws://" + url[len("http://"):]
+    return url + "/v1/video/stream"
+
 def _load_saved_reference(root, horizontal=False):
     """R0 saved at the last lock, else the last committed profile of the SAME mode.
 
@@ -51,6 +60,8 @@ from pose_mapper import PoseMapper
 from core import HotPatch
 from sam3_client import SAM3Client
 from vision_pose import VisionPoseEstimator,compare_axes
+from brush_pose import compose as compose_brush_pose, annotate as annotate_brush_pose
+from brush_pose import set_depth_weights
 from agent_control import AgentControl
 from mapper_debug import MapperDebug
 from scene3d import Scene3D
@@ -74,9 +85,19 @@ from PySide6 import QtCore,QtWidgets,QtGui
 import pyqtgraph as pg
 
 class Img(pg.GraphicsLayoutWidget):
-    def __init__(self):super().__init__();v=self.addViewBox(lockAspect=True);self.i=pg.ImageItem(axisOrder="row-major");v.addItem(self.i);v.invertY(True)
+    def __init__(self):super().__init__();v=self.addViewBox(lockAspect=True);self.i=pg.ImageItem(axisOrder="row-major");v.addItem(self.i);v.invertY(True);self._box=v;self._sized=None
     def set(self,a):
-        if a is not None:self.i.setImage(np.asarray(a),autoLevels=True)
+        if a is None:return
+        a=np.asarray(a)
+        # 3-channel frames are already display RGB; pyqtgraph's per-channel
+        # autoLevels would stretch R/G/B independently and shift the hue.
+        if a.ndim==3:self.i.setImage(a,autoLevels=False,levels=(0,255))
+        else:self.i.setImage(a,autoLevels=True)
+        # The camera resolution never changes, so re-running auto-range on every
+        # new frame is pure GUI-tick overhead. Lock it after the first frame.
+        if self._sized != a.shape:
+            self._sized = a.shape
+            self._box.enableAutoRange(False)
 
 def overlay(rgb,mask=None,axis_text=None):
     if rgb is None:return None
@@ -89,35 +110,18 @@ def overlay(rgb,mask=None,axis_text=None):
     return a
 
 # ---- Guofeng colormap (256-entry interpolated) ----
-# Define key colors at specific indices, then interpolate to full 256
+# Traditional pigment order, near → far: 宣纸 → 秋香 → 赭石 → 朱砂 → 绛 → 花青 → 石青 → 远山墨.
+# RGB on purpose: this LUT feeds the view directly (pyqtgraph expects RGB).
 _GUOFENG_KEY = {
-    0:   [0, 0, 0],       # 墨黑
-    10:  [10, 2, 1],
-    20:  [20, 4, 2],
-    30:  [30, 6, 3],
-    40:  [40, 8, 4],
-    50:  [50, 10, 5],
-    60:  [60, 12, 6],
-    70:  [70, 14, 7],
-    80:  [80, 16, 8],
-    90:  [90, 18, 9],
-    100: [100, 20, 10],
-    110: [110, 25, 10],
-    120: [120, 30, 10],
-    130: [130, 35, 10],
-    140: [140, 40, 10],
-    150: [150, 45, 10],
-    160: [160, 50, 10],
-    170: [170, 55, 10],
-    180: [180, 60, 10],
-    190: [190, 65, 10],
-    200: [200, 70, 10],
-    210: [210, 80, 15],
-    220: [220, 90, 20],
-    230: [230, 100, 25],
-    240: [240, 110, 30],
-    250: [250, 120, 35],
-    255: [255, 130, 40],
+    0:   [246, 240, 226],   # 宣纸 (最近处高光)
+    40:  [232, 215, 184],   # 米黄
+    80:  [198, 170, 120],   # 秋香
+    120: [176, 124, 84],    # 赭石
+    155: [150, 78, 62],     # 朱砂
+    185: [104, 78, 88],     # 绛紫
+    215: [62, 96, 110],     # 花青
+    240: [36, 72, 90],      # 石青
+    255: [18, 32, 40],      # 远山墨
 }
 
 _GUOFENG_LUT = np.zeros((256, 3), dtype=np.uint8)
@@ -140,6 +144,7 @@ def apply_colormap(depth_mm, colormap_type=3, mix=1.0, brightness=0.0, contrast=
     """Apply colormap to depth image with adjustable parameters."""
     if depth_mm is None:
         return None
+    invalid = np.asarray(depth_mm) <= 0
     d = depth_mm.astype(np.float32)
     # Normalize by physical range
     d = (d - near_mm) / (far_mm - near_mm)
@@ -153,21 +158,29 @@ def apply_colormap(depth_mm, colormap_type=3, mix=1.0, brightness=0.0, contrast=
     # Brightness/contrast
     d = d * contrast + brightness
     d = np.clip(d, 0.0, 1.0)
-    # Select colormap
+    # Select colormap. The view consumes RGB, so every branch returns RGB.
     if colormap_type == 0:  # JET
         lut = cv2.applyColorMap((d*255).astype(np.uint8), cv2.COLORMAP_JET)
+        lut = cv2.cvtColor(lut, cv2.COLOR_BGR2RGB)
     elif colormap_type == 1:  # Rainbow
         lut = cv2.applyColorMap((d*255).astype(np.uint8), cv2.COLORMAP_RAINBOW)
+        lut = cv2.cvtColor(lut, cv2.COLOR_BGR2RGB)
     elif colormap_type == 2:  # Ironbow
         lut = cv2.applyColorMap((d*255).astype(np.uint8), cv2.COLORMAP_BONE)
-    else:  # Guofeng
+        lut = cv2.cvtColor(lut, cv2.COLOR_BGR2RGB)
+    else:  # Guofeng (LUT is already RGB)
         idx = (d * 255).astype(np.uint8)
-        lut = _GUOFENG_LUT[idx]
-        lut = cv2.cvtColor(lut, cv2.COLOR_RGB2BGR)
+        # cv2.LUT applies the same 256-entry table per channel in SIMD; the
+        # equivalent _GUOFENG_LUT[idx] gather costs ~6 ms per 640x480 frame.
+        lut = np.empty(idx.shape + (3,), np.uint8)
+        for _ch in range(3):
+            lut[..., _ch] = cv2.LUT(idx, np.ascontiguousarray(_GUOFENG_LUT[:, _ch]))
     # Mix with grayscale
     if mix < 1.0:
         gray = cv2.cvtColor((d*255).astype(np.uint8), cv2.COLOR_GRAY2BGR)
         lut = (lut * mix + gray * (1.0 - mix)).astype(np.uint8)
+    # No measurement is background, not "nearest": every palette has a bright low end.
+    lut[invalid] = 0
     return lut
 
 def overlay(rgb,mask=None,axis_text=None):
@@ -425,6 +438,10 @@ class Win(QtWidgets.QMainWindow):
             ref_tilt_tolerance_deg=float(_ref_cfg.get("tilt_tolerance_deg", 10.0)),
             ref_mark_horizontal_min=float(_ref_cfg.get("min_mark_horizontal", 0.25)))
         self.mapper_debug = MapperDebug(ROOT)
+        if getattr(a, "arm_reference_now", False):
+            # Take the attitude the brush holds at start-up as UP0. For when the
+            # saved reference is stale and there is no time to redo the wizard.
+            self.pose.arm_reference()
         self.pose_cal = PoseCalibrationSession(ROOT, self.pose, self.mapper_debug)
         self.hall = HallMountModel(ROOT)
         self.hall_cal = HallExtrinsicCalibration(ROOT, self.hall, self.pose, self.mapper_debug)
@@ -438,13 +455,29 @@ class Win(QtWidgets.QMainWindow):
         # SAM3
         sc = cfg["sam3"]
         key = os.environ.get(sc.get("api_key_env", "SAM3_API_KEY"), "")
-        self.sam = SAM3Client(
-            a.sam3_url or sc["base_url"], key,
-            a.sam3_prompt or sc["prompt"],
-            sc["jpeg_quality"], sc["timeout_s"],
-            sc.get("clip_frames", 30), sc.get("clip_fps", 30),
-            sc["min_interval_s"]
-        )
+        prompt = a.sam3_prompt or sc["prompt"]
+        base_url = a.sam3_url or sc["base_url"]
+        self.sam = None
+        if str(sc.get("mode", "stream")).lower() == "stream":
+            try:
+                from sam3_stream import Sam3StreamClient
+                self.sam = Sam3StreamClient(
+                    sc.get("stream_url") or _stream_url(base_url), key, prompt,
+                    sc["jpeg_quality"], sc["timeout_s"], sc["min_interval_s"],
+                    hold_s=sc.get("hold_s", 0.5),
+                    prob_thresh=sc.get("output_prob_thresh", 0.1))
+            except Exception as exc:
+                print(f"[SAM3] stream unavailable ({type(exc).__name__}: {exc}); using batch")
+        if self.sam is None:
+            # Batch stays for saved clips and for installs without a websockets client.
+            self.sam = SAM3Client(
+                base_url, key, prompt,
+                sc["jpeg_quality"], sc["timeout_s"],
+                sc.get("clip_frames", 30), sc.get("clip_fps", 30),
+                sc["min_interval_s"]
+            )
+        self.sam_mode = "stream" if hasattr(self.sam, "stream_url") else "batch"
+        set_depth_weights(sc.get("depth_weights"))
 
         # Vision
         vc = cfg["vision"]
@@ -454,7 +487,28 @@ class Win(QtWidgets.QMainWindow):
 
         self.last_submitted = -1
         self.last_sam_result = -1
+        self.last_sam_displayed = -1
+        self.last_anchor_pose = {"pose_ok": False, "pose_reason": "waiting for a white block"}
+        self.last_brush_pose = {"pose_ok": False, "pose_reason": "waiting for a brush mask"}
+        self.last_highlight = None
+        self.last_paper_cloud = None
+        self._last_brush_seen = 0.0
+        self._last_anchor_update = 0.0
+        self._anchor_ok_mono = 0.0
+        self._anchor_reason = ""
+        self._ws_origin = None
+        self._paper_frame_done = False
         self.last_validation = None
+        # The GUI tick runs far faster than the camera or SAM3 produce frames.
+        # Image work is therefore keyed by the source frame, not by the tick.
+        self._view_token = None
+        self._view_cache = {}
+        self._depth_token = None
+        self._depth_at = 0.0
+        self._rgb_token = None
+        self._rgb_image = None
+        self._last_panel_push = 0.0
+        self._last_hall_push = 0.0
 
         # Agent
         self.agent = AgentControl(ROOT/"runtime", a.agent_host, a.agent_port)
@@ -597,9 +651,15 @@ class Win(QtWidgets.QMainWindow):
         # ---- Side controls: two docks when standalone, 收纳栏 sections when hosted ----
         self.prompt = _help_anchor(QtWidgets.QLineEdit(self.sam.prompt), 'eb.sam.prompt')
         self.prompt.editingFinished.connect(lambda: setattr(self.sam, "prompt", self.prompt.text().strip()))
-        self.clip_frames = _help_anchor(QtWidgets.QSpinBox(), 'eb.sam.frames'); self.clip_frames.setRange(5, 120); self.clip_frames.setValue(self.sam.clip_frames)
+        self.clip_frames = _help_anchor(QtWidgets.QSpinBox(), 'eb.sam.frames')
+        self.clip_frames.setRange(1 if self.sam_mode == "stream" else 5, 120)
+        self.clip_frames.setValue(1 if self.sam_mode == "stream" else self.sam.clip_frames)
+        self.clip_frames.setEnabled(self.sam_mode != "stream")
+        if self.sam_mode == "stream":
+            self.clip_frames.setToolTip("流式模式逐帧推理，无需片段帧数")
         self.clip_frames.valueChanged.connect(lambda v: setattr(self.sam, "clip_frames", int(v)))
         self.clip_fps = _help_anchor(QtWidgets.QSpinBox(), 'eb.sam.fps'); self.clip_fps.setRange(10, 60); self.clip_fps.setValue(self.sam.clip_fps)
+        self.clip_fps.setEnabled(self.sam_mode != "stream")
         self.clip_fps.valueChanged.connect(lambda v: setattr(self.sam, "clip_fps", int(v)))
 
         self.status = _help_anchor(QtWidgets.QPlainTextEdit(), 'eb.runtime.status')
@@ -1069,7 +1129,11 @@ class Win(QtWidgets.QMainWindow):
         else:
             self.brush_status_lbl.setText('状态: 未连接 ✗')
             color = PALETTES[self._theme_mode]['error']
-        self.brush_status_lbl.setStyleSheet(f'font-size:12px; color:{color};')
+        # setStyleSheet forces a style re-polish of the label and its children;
+        # the colour changes far less often than the frame counter does.
+        if color != getattr(self, "_brush_status_color", None):
+            self._brush_status_color = color
+            self.brush_status_lbl.setStyleSheet(f'font-size:12px; color:{color};')
         self._update_journey(s)
         mode_desc = {'ble': 'C3 BLE', 'wifi': 'C3 Wi-Fi', 'serial': 'S3 USB'}.get(
             s.get('transport'), '未知模式')
@@ -1160,6 +1224,8 @@ class Win(QtWidgets.QMainWindow):
         self.agent.register_command("calibration.commit", lambda a: self.pose_cal.commit(a.get("name")), "Commit mapping profile")
         self.agent.register_command("calibration.list", lambda a: self.pose_cal.list_profiles(), "List mapping profiles")
         self.agent.register_command("calibration.load", lambda a: self.pose_cal.load_profile(a["name"]), "Load/rollback mapping profile")
+        self.agent.register_command("reference.rearm", lambda a: self.rearm_reference(),
+                                    "以当前笔姿态重新锁定 UP0（跳过自动恢复与向导）")
         self.agent.register_command("hall_extrinsic.start", lambda a: self.hall_cal.start(self.state.get("brush"), self.state.get("pose")), "开始 Hall 外参标定")
         self.agent.register_command("hall_extrinsic.capture", lambda a: self.hall_cal.arm(), "采集一个静止姿态")
         self.agent.register_command("hall_extrinsic.undo", lambda a: self.hall_cal.undo(), "撤销最近一组姿态")
@@ -1171,8 +1237,12 @@ class Win(QtWidgets.QMainWindow):
 
     # ---- Tick loop ----
     def tick(self):
-        # Update brush serial status in UI
-        self._update_brush_status()
+        # Update brush serial status in UI. Label/tooltip relayout is a readout,
+        # not data: 5 Hz is indistinguishable and keeps it out of the frame path.
+        _tick_now = time.monotonic()
+        if _tick_now - getattr(self, "_brush_status_at", 0.0) >= 0.2:
+            self._brush_status_at = _tick_now
+            self._update_brush_status()
 
         # A dead camera must not leave the last frame on screen as if live.
         self.state["camera"] = self.hp.poll()
@@ -1215,12 +1285,18 @@ class Win(QtWidgets.QMainWindow):
             self.state['pose'] = None
             self._last_display_token = None
 
-        self._learning_pose_state = self.pose_cal.state()
-
-        self.calui.update_state(self._learning_pose_state)
-        self.hallui.update_data(self.state.get("hall"))
-        self._learning_hall_state = self.hall_cal.state()
-        self.hallcalui.update_state(self._learning_hall_state)
+        # Calibration panels are readouts: building their state dicts on every
+        # tick costs more than the numbers can change.
+        _ui_now = time.monotonic()
+        if _ui_now - self._last_hall_push >= 0.2:
+            self._last_hall_push = _ui_now
+            self.hallui.update_data(self.state.get("hall"))
+        if _ui_now - self._last_panel_push >= 0.066:
+            self._last_panel_push = _ui_now
+            self._learning_pose_state = self.pose_cal.state()
+            self._learning_hall_state = self.hall_cal.state()
+            self.calui.update_state(self._learning_pose_state)
+            self.hallcalui.update_state(self._learning_hall_state)
 
         # Camera → SAM3
         c = self.state["camera"]
@@ -1235,7 +1311,10 @@ class Win(QtWidgets.QMainWindow):
         sr = self.sam.latest()
         if sr is not None and sr.frame_id != self.last_sam_result:
             self.last_sam_result = sr.frame_id
+            ctx_rgb = sr.camera_context.get("rgb") if sr.camera_context else None
+            vp = None
             if sr.mask is not None:
+                self._last_brush_seen = time.monotonic()
                 vp = self.vest.estimate(sr.mask, sr.camera_context)
                 d = {"sam_frame_id": sr.frame_id, "sam_score": sr.score, "sam_latency_ms": sr.latency_ms, "sam_error": sr.error}
                 if vp:
@@ -1248,37 +1327,210 @@ class Win(QtWidgets.QMainWindow):
                         d.update(cmp)
                     d["imu_axis_board"] = ia
                     d["imu_pose_quality"] = pose.get("pose_quality")
-                self.last_validation = d
-                self.val.update_result(d)
-                txt = "axis cam " + np.array2string(vp["axis_camera"], precision=3) if vp and vp.get("ok") else "vision fit failed"
-                self.maskview.set(overlay(sr.camera_context.get("rgb"), sr.mask, txt))
             else:
-                self.last_validation = {"sam_frame_id": sr.frame_id, "sam_error": sr.error, "sam_latency_ms": sr.latency_ms}
-                self.val.update_result(self.last_validation)
+                d = {"sam_frame_id": sr.frame_id, "sam_error": sr.error, "sam_latency_ms": sr.latency_ms}
 
-        # Visual patch with colormap
-        o = self.patch.run(self.state, {
-            "near": self.colormap_params["near_mm"],
-            "far": self.colormap_params["far_mm"],
-            "colormap": self.colormap_params,
-        })
-        self.rgb.set(o.get("rgb"))
+            # B mode: SAM3 mask gives the shaft axis, IMU says whether the brush is
+            # upright (and therefore which way the shaft points), the white block
+            # supplies the paper plane for the tip-to-paper gap.
+            pose_state = self.state.get("pose") or {}
+            imu = {"tilt_deg": pose_state.get("tilt_from_vertical_deg"),
+                   "locked": pose_state.get("reference_locked")}
+            bp = compose_brush_pose(vp, sr.camera_context, None,
+                                    imu=imu, paper=self.last_anchor_pose, mask=sr.mask)
+            bp["stale_ms"] = getattr(sr, "stale_ms", None)
+            # Masked 3D points for the 3D view (same frame as the mask).
+            hl = None
+            if sr.mask is not None and sr.camera_context is not None:
+                try:
+                    from depth_grid import camera_grid
+                    from brush_pose import brush_surface_points
+                    g = camera_grid(sr.camera_context)
+                    mk = np.asarray(sr.mask, bool).astype(np.uint8)
+                    if g is not None and g.shape[:2] == mk.shape:
+                        # Keep only the brush body: the most elongated component.
+                        # A person's torso/hand is compact, the shaft is not.
+                        n_lab, lab, st, _ = cv2.connectedComponentsWithStats(mk, 8)
+                        best_i, best_v = None, -1.0
+                        for i in range(1, n_lab):
+                            area_i = int(st[i, cv2.CC_STAT_AREA])
+                            if area_i < 60:
+                                continue
+                            wi = int(st[i, cv2.CC_STAT_WIDTH])
+                            hi = int(st[i, cv2.CC_STAT_HEIGHT])
+                            elong = max(wi, hi) / max(1, min(wi, hi))
+                            v = elong * float(np.sqrt(area_i))
+                            if elong >= 2.0 and v > best_v:
+                                best_v, best_i = v, i
+                        if best_i is not None:
+                            mk = (lab == best_i).astype(np.uint8)
+                        # Silhouette at the brush's own depth, cut to the shaft
+                        # cylinder: background/hand depth inside the hull is what
+                        # made the cloud as thick as a torso.
+                        hl = brush_surface_points(g, mk,
+                                                  axis=bp.get("axis_camera"),
+                                                  tip=bp.get("tip_camera_mm"))
+                        if hl is None or not len(hl):
+                            # No usable surface fit: at least show the mask itself.
+                            _p = g[mk.astype(bool)]
+                            _ok = np.isfinite(_p).all(1) & (_p[:, 2] > 1.0)
+                            hl = _p[_ok] if _ok.any() else None
+                except Exception:
+                    hl = None
+            # Everything the 3D view shows is expressed in PAPER coordinates:
+            # origin = block corner, x/y in the paper plane, z = paper normal.
+            R_paper = self.last_anchor_pose.get("R_paper_from_camera")
+            o_paper = self.last_anchor_pose.get("paper_origin_mm")
+            if hl is not None and len(hl) and R_paper is not None and o_paper is not None:
+                try:
+                    _R = np.asarray(R_paper, float)
+                    _o = np.asarray(o_paper, float)
+                    hl = (_R @ (np.asarray(hl, float) - _o).T).T
+                except Exception:
+                    pass
+            self.last_highlight = hl
+            d["brush_pose"] = bp
+            self.last_brush_pose = bp
+            self.last_validation = d
+            self.val.update_result(d)
+            if ctx_rgb is not None:
+                self.maskview.set(annotate_brush_pose(ctx_rgb, bp, sr.mask))
 
-        # Apply colormap to depth view using RAW depth_mm from camera
+        # Visual patch with colormap. It only reads camera.rgb/depth, so one build
+        # per camera frame is enough no matter how often the tick fires.
+        _view_tok = None if c is None else (
+            int(c.get("packet_id", -1)),
+            tuple(sorted(self.colormap_params.items())))
+        if _view_tok is not None and _view_tok == self._view_token:
+            o = self._view_cache
+        else:
+            o = self.patch.run(self.state, {
+                "near": self.colormap_params["near_mm"],
+                "far": self.colormap_params["far_mm"],
+                "colormap": self.colormap_params,
+            })
+            self._view_token, self._view_cache = _view_tok, o
+
+        # White fixture block is only a fallback plane: refresh it ONLY while the
+        # brush has been missing, so the block detector never competes with live
+        # tracking for the same GUI tick (submit() is latest-wins).
         c = self.state.get("camera")
-        if c is not None and c.get("depth_mm") is not None:
-            d = c["depth_mm"]
-            params = self.colormap_params
-            dep_colored = apply_colormap(d, **params)
+        brush_idle = (time.monotonic() - self._last_brush_seen) > 2.0
+        # The block does not move, so a locked anchor only needs an occasional
+        # sanity refit; fitting it twice a second just competes with the tick.
+        _anchor_iv = 1.5 if self.last_anchor_pose.get("pose_ok") else 0.5
+        if (c is not None and c.get("rgb") is not None
+                and (brush_idle or not self.last_anchor_pose.get("pose_ok"))
+                and time.monotonic() - self._last_anchor_update >= _anchor_iv):
+            self._last_anchor_update = time.monotonic()
+            try:
+                from depth_grid import camera_grid
+                from paper_anchor import anchor_pose, find_paper_block
+                _grid = camera_grid(c)
+                _anch = find_paper_block(c.get("rgb"), _grid)
+                _pose = anchor_pose(_anch)
+                if _pose.get("pose_ok"):
+                    self.last_anchor_pose = _pose
+                    self._anchor_ok_mono = time.monotonic()
+                    self._anchor_reason = ""
+                else:
+                    # Never trade a good paper frame for a bad fit: keep the locked
+                    # one and only record why this attempt failed.
+                    self._anchor_reason = str(_pose.get("pose_reason"))
+                # Block point cloud, transformed into paper coordinates, so the 3D
+                # view can show the paper the brush is supposed to move on. Only
+                # cleared when a new fit replaces it: a failed attempt must not
+                # blank the cloud that belongs to the anchor we kept.
+                if _pose.get("pose_ok"):
+                    self.last_paper_cloud = None
+                if (_pose.get("pose_ok") and _anch is not None
+                        and _anch.get("mask") is not None and _grid is not None):
+                    _mk = np.asarray(_anch["mask"], bool)
+                    if _mk.shape == _grid.shape[:2]:
+                        _pts = _grid[_mk]
+                        _pts = _pts[np.isfinite(_pts).all(1) & (_pts[:, 2] > 1.0)]
+                        _R = self.last_anchor_pose.get("R_paper_from_camera")
+                        _o = self.last_anchor_pose.get("paper_origin_mm")
+                        if len(_pts) and _R is not None and _o is not None:
+                            _Rm = np.asarray(_R, float)
+                            _ov = np.asarray(_o, float)
+                            _pts = (_Rm @ (_pts - _ov).T).T
+                        if len(_pts):
+                            self.last_paper_cloud = _pts[::4]
+            except Exception as exc:
+                self._anchor_reason = f"{type(exc).__name__}: {exc}"
+
+        view = o.get("rgb")
+        if view is not None:
+            _rgb_src = view
+            _rgb_tok = (id(_rgb_src), id(self.last_anchor_pose))
+            if _rgb_tok != self._rgb_token:
+                try:
+                    from paper_anchor import draw_anchor
+                    view = draw_anchor(view, self.last_anchor_pose)
+                except Exception as exc:
+                    # A drawing failure must never stop the tick's state publishing.
+                    self.last_anchor_pose = dict(self.last_anchor_pose,
+                                                 draw_error=f"{type(exc).__name__}: {exc}")
+                self._rgb_token = (id(_rgb_src), id(self.last_anchor_pose))
+                self._rgb_image = view
+                self.rgb.set(view)
+
+        # 3D view lives in PAPER coordinates: grid = paper XY, origin = block corner.
+        _Rp = self.last_anchor_pose.get("R_paper_from_camera")
+        _Op = self.last_anchor_pose.get("paper_origin_mm")
+        if _Rp is not None and _Op is not None:
+            self.scene3d.set_paper_ref(_Rp, _Op)
+        if _Rp and not self._paper_frame_done:
+            try:
+                self.scene3d.set_paper_frame()
+                self._paper_frame_done = True
+                self._ws_origin = [0.0, 0.0, 0.0]
+            except Exception:
+                pass
+
+        # Depth colouring is the single most expensive per-pixel job in the tick
+        # and only changes with the camera frame, the SAM3 mask or the palette.
+        _dep_tok = None if c is None or c.get("depth_mm") is None else (
+            int(c.get("packet_id", -1)), int(self.last_sam_result),
+            tuple(sorted(self.colormap_params.items())))
+        if _dep_tok is not None and _dep_tok != self._depth_token \
+                and time.monotonic() - self._depth_at >= 0.12:
+            self._depth_token = _dep_tok
+            self._depth_at = time.monotonic()
+            dep_colored = apply_colormap(c["depth_mm"], **self.colormap_params)
             if dep_colored is not None:
+                # Show exactly the points the estimator keeps: mask -> erode ->
+                # valid depth. Everything else is dimmed, so "0 points" is visible
+                # instead of looking like a rendering problem.
+                sr_dep = self.sam.latest()
+                m_dep = getattr(sr_dep, "mask", None) if sr_dep is not None else None
+                if m_dep is not None and np.asarray(m_dep).shape == dep_colored.shape[:2]:
+                    mm_dep = np.asarray(m_dep, bool)
+                    core = mm_dep
+                    if getattr(self.vest, "erode_px", 0) > 0:
+                        ksz = 2 * int(self.vest.erode_px) + 1
+                        core = cv2.erode(mm_dep.astype(np.uint8),
+                                         np.ones((ksz, ksz), np.uint8)) > 0
+                    valid = core & (np.asarray(c["depth_mm"]) > 0)
+                    dim = (dep_colored * 0.22).astype(np.uint8)
+                    # White highlight instead of an outline: light grey = inside the
+                    # mask but no usable depth, pure white = the points the estimator
+                    # actually consumes.
+                    dim[mm_dep] = (185, 185, 185)
+                    dim[valid] = (255, 255, 255)
+                    n_pts = int(valid.sum())
+                    need = int(getattr(self.vest, "min_points", 80))
+                    txt = f"mask {int(mm_dep.sum())} px | depth pts {n_pts} / {need}"
+                    cv2.putText(dim, txt, (10, 20), cv2.FONT_HERSHEY_SIMPLEX,
+                                0.5, (255, 255, 255) if n_pts >= need else (80, 200, 255),
+                                2, cv2.LINE_AA)
+                    dep_colored = dim
                 self.dep.set(dep_colored)
 
-        # SAM3 mask overlay
-        sr = self.sam.latest()
-        if sr is not None and sr.mask is not None:
-            rgb_ctx = sr.camera_context.get("rgb") if sr.camera_context else None
-            if rgb_ctx is not None:
-                self.maskview.set(overlay(rgb_ctx, sr.mask, "SAM3 mask"))
+        # The mask tile is painted once, inside the SAM3-result block above
+        # (annotate(): contour + shaft + tip from the same SamResult). A second
+        # painter here used to overwrite it and made mask/axis appear to alternate.
 
         # Agent publish
         transport = self.br.status()
@@ -1317,8 +1569,15 @@ class Win(QtWidgets.QMainWindow):
                                       "device_status_names": sample.get('device_status_names')})
         self.agent.publish("pose", self.state.get("pose") or {"reference_state": self.pose.reference_state, "reference_locked": False})
         srn = self.sam.latest()
-        self.agent.publish("sam3", {"last_frame": self.last_sam_result, "prompt": self.sam.prompt, "last_error": getattr(srn, "error", "") if srn else "waiting", "latency_ms": getattr(srn, "latency_ms", None) if srn else None, "score": getattr(srn, "score", None) if srn else None})
+        sam_state = {"last_frame": self.last_sam_result, "prompt": self.sam.prompt, "mode": self.sam_mode,
+                     "last_error": getattr(srn, "error", "") if srn else "waiting",
+                     "latency_ms": getattr(srn, "latency_ms", None) if srn else None,
+                     "score": getattr(srn, "score", None) if srn else None}
+        if self.sam_mode == "stream":
+            sam_state.update(self.sam.status())
+        self.agent.publish("sam3", sam_state)
         self.agent.publish("vision", self.last_validation or {"ok": False, "reason": "waiting"})
+        self.agent.publish("brush_pose", self.last_anchor_pose)
         self.agent.publish("validation", self.last_validation or {})
         self.agent.publish("mapper", self.mapper_debug.state())
         self.agent.publish("calibration", self.pose_cal.state())
@@ -1327,12 +1586,59 @@ class Win(QtWidgets.QMainWindow):
         vp_scene = self.last_validation or {}
         if "origin" in vp_scene and "origin_camera_mm" not in vp_scene:
             vp_scene = dict(vp_scene, origin_camera_mm=vp_scene["origin"])
-        self.scene3d.update_scene(self.state.get("camera"), self.state.get("pose"), vp_scene, self.state.get("hall"))
-        self.agent.publish("scene3d", {"imu_pose_available": bool(self.state.get("pose") and self.state["pose"].get("reference_locked")), "vision_pose_available": bool(vp_scene.get("ok")), "camera_to_board_enabled": self.Rbc is not None, "hall_present": bool(self.state.get("hall") and self.state["hall"].get("present")), "note": "vision geometry remains camera-frame until camera_to_board is enabled"})
+        self.scene3d.update_scene(self.state.get("camera"), self.state.get("pose"), vp_scene,
+                                  self.state.get("hall"), highlight=self.last_highlight,
+                                  brush_pose=self.last_brush_pose,
+                                  paper_cloud=self.last_paper_cloud)
+        hl = self.last_highlight
+        hl_box = None
+        if hl is not None and len(hl):
+            _a = np.asarray(hl, float)
+            hl_box = [[round(float(v), 1) for v in _a.min(0)],
+                      [round(float(v), 1) for v in _a.max(0)]]
+        self.agent.publish("scene3d", {
+            "imu_pose_available": bool(self.state.get("pose") and self.state["pose"].get("reference_locked")),
+            "vision_pose_available": bool(vp_scene.get("ok")),
+            "camera_to_board_enabled": self.Rbc is not None,
+            "hall_present": bool(self.state.get("hall") and self.state["hall"].get("present")),
+            "ws_origin": None if self._ws_origin is None else [round(float(v), 1) for v in self._ws_origin],
+            "grid_half_mm": float(getattr(self.scene3d, "grid_mm", 1000.0)) / 2.0,
+            "highlight_points": 0 if hl is None else int(len(hl)),
+            "highlight_bbox": hl_box,
+            "paper_points": 0 if self.last_paper_cloud is None else int(len(self.last_paper_cloud)),
+            "paper_bbox": (None if self.last_paper_cloud is None or not len(self.last_paper_cloud)
+                           else [[round(float(v), 1) for v in np.asarray(self.last_paper_cloud).min(0)],
+                                 [round(float(v), 1) for v in np.asarray(self.last_paper_cloud).max(0)]]),
+            "anchor_ok": bool(self.last_anchor_pose.get("pose_ok")),
+            "anchor_reason": self._anchor_reason,
+            "anchor_age_s": (round(time.monotonic() - self._anchor_ok_mono, 1)
+                             if self._anchor_ok_mono else None),
+            "anchor_rms_mm": self.last_anchor_pose.get("plane_rms_mm"),
+            "anchor_inlier_ratio": self.last_anchor_pose.get("anchor_inlier_ratio"),
+            "anchor_depth_mm": self.last_anchor_pose.get("anchor_depth_mm"),
+            "view": {k: (None if self.scene3d.view.opts.get(k) is None
+                         else round(float(self.scene3d.view.opts[k]), 1))
+                     for k in ("elevation", "azimuth", "distance", "fov")},
+            "note": "vision geometry remains camera-frame until camera_to_board is enabled"})
         now = time.monotonic()
         if now - self._last_agent_flush >= 1:
             self.agent.flush_state()
             self._last_agent_flush = now
+
+    def rearm_reference(self):
+        """Lock UP0 to whatever attitude the brush holds now.
+
+        `arm_reference()` clears the saved-R0 restore latch, so the next still
+        window (warm-up + reference_seconds) becomes the new zero instead of
+        being compared against the stale file. The lock is then persisted by
+        PoseMapper, which is what makes the next launch restore it cleanly.
+        """
+        self.pose.arm_reference()
+        self._learning_pose_state = self.pose_cal.state()
+        self.calui.update_state(self._learning_pose_state)
+        return {"reference_enabled": True,
+                "reference_state": self.pose.reference_state,
+                "hint": "hold the brush still until reference_state == LOCKED"}
 
     # ---- Calibration UI callbacks ----
     def _cal_ui_call(self, callback):
@@ -1481,6 +1787,8 @@ def build_parser():
                    help="Adopt the last committed R0 on startup once the live upright pose agrees")
     p.add_argument("--auto-restore-tolerance-deg", type=float, default=30.0,
                    help="Max yaw difference between saved R0 and live UP0 before refusing the restore")
+    p.add_argument("--arm-reference-now", action="store_true",
+                   help="Take the brush attitude at start-up as UP0 (skips restore + wizard)")
     p.add_argument("--no-brush", action="store_true")
     p.add_argument("--sam3-url")
     p.add_argument("--sam3-prompt")

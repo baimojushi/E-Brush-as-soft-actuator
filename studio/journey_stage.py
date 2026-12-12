@@ -23,7 +23,10 @@ import emblem
 import papercut_art as A
 from material_theme import PALETTES, SERIF_FAMILIES
 
-FPS = 12
+# The strip is painted with software rasterisation on the GUI thread (~24 ms
+# per frame here), so the cadence is the cost. 6 fps still reads as stop-motion
+# papercut and leaves the tick the room it needs for live data.
+FPS = 6
 BLEND_S = 0.5            # chapter change: paper pieces are moved over to the new pose
 NUMERALS = "一二三四五六七八九十"
 

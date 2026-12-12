@@ -205,9 +205,20 @@ class EBrushModule:
                 info = self.win.hp.status() or {}
             except Exception:
                 info = {}
-            ok = any(bool(info.get(k)) for k in ("connected", "running", "ok", "streaming"))
-            camera = {"key": "camera", "text": "相机 · 已连接" if ok else "相机 · 未连接",
-                      "level": "good" if ok else "warning", "tooltip": str(info.get("error", "") or "")}
+            # HP60CSource/Reader report state=ONLINE + attached + frame age, not the
+            # connected/running flags this badge used to look for.
+            state = str(info.get("state", "")).upper()
+            age = info.get("last_frame_age_s")
+            live = state == "ONLINE" and (age is None or float(age) < 3.0)
+            if live:
+                camera = {"key": "camera", "text": "相机 · 数据流动", "level": "good",
+                          "tooltip": f"{info.get('backend', '')} {info.get('frame_age_ms', '')} ms"}
+            elif state in ("ONLINE", "STARTING") or info.get("attached"):
+                camera = {"key": "camera", "text": "相机 · 已连接", "level": "warning",
+                          "tooltip": str(info.get("reason") or info.get("debug_text") or "")}
+            else:
+                camera = {"key": "camera", "text": "相机 · 未连接", "level": "warning",
+                          "tooltip": str(info.get("reason") or info.get("error") or "")}
         quality = self.win._last_quality or {}
         if quality.get("summary"):
             brush["tooltip"] = quality["summary"]

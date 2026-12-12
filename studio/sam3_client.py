@@ -20,7 +20,7 @@ class SAM3Client:
     Asynchronous SAM3 video segmentation client adapted for real-time use.
     Buffers frames into short clips and processes via /video/segment endpoint.
     """
-    def __init__(self, base_url: str, api_key: str = "", prompt: str = "calligraphy brush",
+    def __init__(self, base_url: str, api_key: str = "", prompt: str = "brush",
                  jpeg_quality: int = 88, timeout_s: float = 30.0,
                  clip_frames: int = 30, clip_fps: int = 30,
                  min_interval_s: float = 0.0):
@@ -121,6 +121,23 @@ class SAM3Client:
         writer.release()
         return tmp_path
 
+    def _post_with_gpu_backoff(self, clip_path: str, data: dict, attempts: int = 3):
+        """The service holds a single GPU lease, so a 429 is contention, not failure."""
+        last = None
+        for attempt in range(attempts):
+            with open(clip_path, 'rb') as f:
+                last = requests.post(
+                    self.base_url + "/video/segment",
+                    headers=self._headers(),
+                    files={'file': (os.path.basename(clip_path), f, 'video/mp4')},
+                    data=data,
+                    timeout=self.timeout
+                )
+            if last.status_code != 429:
+                return last
+            time.sleep(1.0 + attempt)
+        return last
+
     def _run(self):
         prev_mask = None
         while not self._stop:
@@ -146,23 +163,17 @@ class SAM3Client:
                 frame_arrays = [f[0] for f in frames_to_process]
                 clip_path = self._write_clip_to_temp(frame_arrays)
 
-                # Submit to SAM3 /video/segment
-                with open(clip_path, 'rb') as f:
-                    files = {'file': (os.path.basename(clip_path), f, 'video/mp4')}
-                    data = {
-                        'text_prompt': frames_to_process[-1][3],  # Use latest prompt
-                        'max_frames': str(self.clip_frames),
-                        'frame_stride': '1',
-                        'return_masks_png': 'true'
-                    }
-                    r = requests.post(
-                        self.base_url + "/video/segment",
-                        headers=self._headers(),
-                        files=files,
-                        data=data,
-                        timeout=self.timeout
-                    )
-                    r.raise_for_status()
+                # Submit to SAM3 /video/segment. max_frames must equal the clip we
+                # actually wrote: the server rejects a mismatch with 422, and a
+                # short buffer (slow camera, fresh start) never reaches clip_frames.
+                data = {
+                    'text_prompt': frames_to_process[-1][3],  # Use latest prompt
+                    'max_frames': str(len(frame_arrays)),
+                    'frame_stride': '1',
+                    'return_masks_png': 'true'
+                }
+                r = self._post_with_gpu_backoff(clip_path, data)
+                r.raise_for_status()
 
                 # Parse ZIP response
                 masks = self._decode_zip_masks(r.content, frame_arrays[0].shape[:2])

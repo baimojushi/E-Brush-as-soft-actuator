@@ -42,12 +42,15 @@ class VisionPoseEstimator:
             m=cv2.erode(m.astype(np.uint8),k)>0
         pc=camera.get("pointcloud")
         depth=camera.get("depth_mm")
-        if pc is None:return {"ok":False,"reason":"no pointcloud"}
-        pc=np.asarray(pc)
+        # The bridge's point cloud is a sparse list, not a pixel grid, so it cannot
+        # be indexed by mask. Back-project the aligned depth instead.
+        from depth_grid import camera_grid
+        grid=camera_grid(camera)
+        if grid is None:return {"ok":False,"reason":"no depth map or usable pointcloud"}
+        pc=grid
         H,W=m.shape
-        if pc.ndim==2 and pc.shape[1]==3 and len(pc)==H*W:pc=pc.reshape(H,W,3)
-        if pc.ndim!=3 or pc.shape[:2]!=(H,W):
-            return {"ok":False,"reason":f"pointcloud shape {pc.shape} != mask {(H,W)}"}
+        if pc.shape[:2]!=(H,W):
+            return {"ok":False,"reason":f"depth grid {pc.shape[:2]} != mask {(H,W)}"}
         pts=pc[m]
         finite=np.isfinite(pts).all(axis=1)&(np.linalg.norm(pts,axis=1)>1e-6)
         pts=pts[finite]

@@ -221,9 +221,30 @@ class JourneyHeader(QtWidgets.QWidget):
 
     def paintEvent(self, _event):
         mode = state().mode
-        c = PALETTES[mode]
         w, h = self.width(), self.height()
+        animate = bool(state().enabled)
+        frame = stage.frame_of(self.now()) if animate else 0
+        left, right = self._free_span()
+        # One raster per animation frame: the strip is repainted more often than
+        # its content changes (exposes, sibling updates, resizes), and a full
+        # software paint of the papercut set is ~32 ms of GUI thread.
+        key = (mode, w, h, frame, animate, id(self._stage.view),
+               id(self._stage._prev_view), round(left, 1), round(right, 1))
+        cache = getattr(self, "_raster", None)
+        if cache is None or cache[0] != key:
+            dpr = max(1.0, float(self.devicePixelRatioF()))
+            pm = QtGui.QPixmap(max(1, round(w * dpr)), max(1, round(h * dpr)))
+            pm.setDevicePixelRatio(dpr)
+            pm.fill(QtCore.Qt.transparent)
+            self._render(QtGui.QPainter(pm), mode, w, h, left, right)
+            self._raster = (key, pm)
+            cache = self._raster
         p = QtGui.QPainter(self)
+        p.drawPixmap(0, 0, cache[1])
+        p.end()
+
+    def _render(self, p, mode, w, h, left, right):
+        c = PALETTES[mode]
         p.setRenderHint(QtGui.QPainter.Antialiasing, True)
         clip = QtGui.QPainterPath()
         clip.addRoundedRect(QtCore.QRectF(0.5, 0.5, w - 1, h - 1), 6, 6)
@@ -231,9 +252,8 @@ class JourneyHeader(QtWidgets.QWidget):
         sky = QtGui.QLinearGradient(0, 0, 0, h)
         sky.setColorAt(0.0, art.qcolor(c["sky_top"]))
         sky.setColorAt(1.0, art.qcolor(c["sky_bottom"]))
-        p.fillRect(self.rect(), sky)
+        p.fillRect(QtCore.QRectF(0, 0, w, h), sky)
 
-        left, right = self._free_span()
         rect = QtCore.QRectF(0, 0, w, h)
         if right - left >= 130:
             # the paper tag needs room; in a tight gap the lamp carries the chapter text

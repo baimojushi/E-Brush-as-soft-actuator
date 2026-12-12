@@ -4,7 +4,7 @@ try:
     from .learning_support import anchor as _help_anchor
 except ImportError:
     from learning_support import anchor as _help_anchor
-import math, json
+import math, json, time
 import numpy as np
 from PySide6 import QtWidgets, QtCore, QtGui
 
@@ -138,6 +138,10 @@ class HallPanel(QtWidgets.QWidget):
             q.setMinimumWidth(0)
             self.labels[key]=q; self.form.addRow(label,q)
         self.detail=_help_anchor(QtWidgets.QPlainTextEdit(), 'eb.view.hall'); self.detail.setReadOnly(True)
+        # Serialising the full Hall dict into a text document is only useful to a
+        # human reading it; doing that on every GUI tick costs more than it shows.
+        self._detail_at=0.0
+        self._detail_sig=None
         caption=QtWidgets.QLabel(
             "青/蓝/金线束独立编码已验证的世界坐标 Bx / By / Bz；"
             "三组交织强度来自线束几何重叠，浅金色主线为时序方向趋势。"
@@ -187,4 +191,9 @@ class HallPanel(QtWidgets.QWidget):
             "警告：Hall 数据标志无效或过期" if not d.get('hall_valid', True) else
             ("警告："+str(rt.get("warning")) if not rt.get("compatible",True) else
              "世界三轴时序线束及视觉交织；不是实测的周围三维空间磁力线。"))
-        self.detail.setPlainText(json.dumps(d,ensure_ascii=False,indent=2))
+        _now=time.monotonic()
+        _sig=(d.get("frame_id"),d.get("B_total_mT"))
+        if _now-self._detail_at>=1.0 and _sig!=self._detail_sig:
+            self._detail_at=_now
+            self._detail_sig=_sig
+            self.detail.setPlainText(json.dumps(d,ensure_ascii=False,indent=2))

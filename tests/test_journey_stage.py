@@ -69,9 +69,10 @@ def test_still_picture_when_motion_is_off_is_deterministic():
     assert imgs[0] == imgs[1]
 
 
-def test_time_is_quantised_to_twelve_frames_per_second():
-    assert S.frame_of(0.0) == 0 and S.frame_of(1 / 12 - 1e-6) == 0 and S.frame_of(1 / 12 + 1e-6) == 1
-    assert S.quantise(0.95) == pytest.approx(11 / 12)
+def test_time_is_quantised_to_the_stage_cadence():
+    f = S.FPS
+    assert S.frame_of(0.0) == 0 and S.frame_of(1 / f - 1e-6) == 0 and S.frame_of(1 / f + 1e-6) == 1
+    assert S.quantise(0.95) == pytest.approx(S.frame_of(0.95) / f)
 
 
 def test_chapter_change_blends_from_the_previous_pose():
@@ -121,7 +122,7 @@ def test_header_frame_cost_is_small():
         stage.paint(p, QtCore.QRectF(0, 0, 1100, 92), "dark", 1 + k / 12, focus=(260, 900))
     per_frame = (time.perf_counter() - start) / 24
     p.end()
-    assert per_frame < 0.040, per_frame                       # 12 fps leaves 83 ms per frame
+    assert per_frame < 0.040, per_frame       # the cadence budget is 1000/S.FPS ms per frame
 
 
 def _goat_pose(**extra):

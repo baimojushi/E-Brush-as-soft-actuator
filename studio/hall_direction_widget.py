@@ -12,12 +12,14 @@ from PySide6 import QtCore,QtGui,QtWidgets
 try:
     from .hall_direction_field import DirectionHistory
     from .hall_flux_interference import (build_flux_interference,flux_scene_primitives,
-                                         AXIS_LEGEND_ITEMS, DEFAULT_PAPER_YAW_DEG, DEFAULT_PAPER_PITCH_DEG)
+                                         AXIS_COLORS, AXIS_LEGEND_ITEMS,
+                                         DEFAULT_PAPER_YAW_DEG, DEFAULT_PAPER_PITCH_DEG)
     from .hall_axis_synthesis import project_ortho
 except ImportError:
     from hall_direction_field import DirectionHistory
     from hall_flux_interference import (build_flux_interference,flux_scene_primitives,
-                                        AXIS_LEGEND_ITEMS, DEFAULT_PAPER_YAW_DEG, DEFAULT_PAPER_PITCH_DEG)
+                                        AXIS_COLORS, AXIS_LEGEND_ITEMS,
+                                        DEFAULT_PAPER_YAW_DEG, DEFAULT_PAPER_PITCH_DEG)
     from hall_axis_synthesis import project_ortho
 
 
@@ -57,6 +59,7 @@ class HallDirectionFieldWidget(QtWidgets.QWidget):
         self._scene_cache_data=None
         self._scene_cache_oblique=None
         self._last_refresh=0.0
+        self._last_paint=0.0
         self._pending=False
         self._poll_timer=QtCore.QTimer(self)
         self._poll_timer.setInterval(230)
@@ -80,6 +83,7 @@ class HallDirectionFieldWidget(QtWidgets.QWidget):
         if self.axis.valid:
             self._scale_mT=self.axis.scale_mT
         self._last_refresh=now
+        self._last_paint=now
         self._pending=False
         self.update()
 
@@ -92,7 +96,12 @@ class HallDirectionFieldWidget(QtWidgets.QWidget):
             elif time.monotonic()-self._last_refresh>=0.15:
                 self._refresh()
             else:
-                self.update()
+                # Repaints only blit the cached raster, but at 60 Hz that still
+                # costs main-thread time; 12 Hz looks identical for this field.
+                now=time.monotonic()
+                if now-self._last_paint>=0.08:
+                    self._last_paint=now
+                    self.update()
 
     def keyPressEvent(self,event):
         if event.key()==QtCore.Qt.Key_H:
